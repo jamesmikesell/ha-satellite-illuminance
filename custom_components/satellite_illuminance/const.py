@@ -6,3 +6,5 @@ CONF_SMOOTHING = "smoothing_minutes"
 DEFAULT_RADIUS = 10
 DEFAULT_SMOOTHING = 15
 MAX_CLOUD_AGE_MINUTES = 30
+# NOAA transitions from daytime COD retrieval at 82° solar zenith.
+MIN_COD_SOLAR_ELEVATION = 8

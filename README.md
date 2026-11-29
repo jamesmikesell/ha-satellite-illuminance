@@ -32,9 +32,9 @@ Change these values from the integration’s **Configure** menu. Home Assistant 
 
 ## Coverage and update timing
 
-- The sensor recalculates solar illuminance about every minute. The integration checks for new cloud scans every five minutes during daylight and civil twilight. The public feed typically has five-minute CONUS scans and ten-minute full-disk scans, plus processing and delivery delay.
+- The sensor recalculates solar illuminance about every minute. The integration checks for new cloud scans every five minutes when the Sun is at least 8° above the horizon. The public feed typically has five-minute CONUS scans and ten-minute full-disk scans, plus processing and delivery delay.
 - The integration prefers CONUS when the location lies inside that sector and uses full-disk imagery where needed. The nominal COD pixel size at the satellite’s subpoint is 2 km for CONUS and 4 km for full disk. Footprints grow toward the edge of the satellite view. If a small sampling circle contains zero pixel centers, the integration uses the closest pixel.
-- GOES coverage is regional. The sensor still provides a solar estimate outside coverage or when a usable scan is unavailable. A cloud correction expires 30 minutes after the latest accepted scan.
+- GOES coverage is regional. The sensor still provides a solar estimate outside coverage or when a usable scan is unavailable. A cloud correction normally expires 30 minutes after the latest accepted scan. When the setting Sun drops below 8°, the integration holds any still-fresh correction and fades it from sunset through the end of civil twilight. [NOAA cloud optical depth retrieval limits](https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ncdc%3AC01508)
 - Downloads use anonymous HTTPS from [NOAA's public GOES archive on AWS](https://registry.opendata.aws/noaa-goes/). Setup requires no account, email address or API key. Home Assistant reads the relevant portions of the scan files and samples your coordinates locally.
 
 ## Sensor attributes
@@ -46,6 +46,7 @@ Change these values from the integration’s **Configure** menu. Home Assistant 
 | `cloud_data_status` | `satellite` when a scan contributes, `waiting_for_scan` before a usable scan arrives, `stale` when the last usable scan has aged out, `outside_coverage` beyond usable satellite geometry, and `twilight` or `night` during the darker hours. |
 | `cloud_optical_depth` | Smoothed mean dimensionless optical depth, with clear pixels contributing zero. |
 | `cloud_fraction` | Smoothed fraction of valid sampled pixels classified as cloudy. |
+| `cloud_data_held_for_dusk` | Whether the integration is carrying the last fresh cloud correction through dusk. |
 | `valid_pixel_fraction` | Fraction of eligible pixels with usable observations in the most recent accepted scan. |
 | `satellite`, `satellite_sector`, `satellite_scan_time` | Source and UTC observation time for the most recent accepted scan. |
 

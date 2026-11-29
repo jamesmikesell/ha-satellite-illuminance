@@ -56,6 +56,7 @@ class OutdoorIlluminanceSensor(CoordinatorEntity[IlluminanceCoordinator], Sensor
             attributes.update(
                 cloud_optical_depth=round(data.depth, 2),
                 cloud_fraction=round(data.cloud_fraction, 3),
+                cloud_data_held_for_dusk=data.cloud_data_held_for_dusk,
                 valid_pixel_fraction=round(data.scan.valid_fraction, 3),
                 satellite=f"GOES-{data.scan.source.satellite}",
                 satellite_sector="CONUS"

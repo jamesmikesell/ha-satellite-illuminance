@@ -18,7 +18,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .const import MAX_CLOUD_AGE_MINUTES
+from .const import MAX_CLOUD_AGE_MINUTES, MIN_COD_SOLAR_ELEVATION
 from .goes import GoesClient, Observation, sectors
 from .model import clear_sky_lux, cloud_transmission
 
@@ -37,6 +37,7 @@ class Estimate:
     cloud_fraction: float | None
     scan: Observation | None
     status: str
+    cloud_data_held_for_dusk: bool = False
 
 
 class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
@@ -58,6 +59,7 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
             async_get_clientsession(hass), hass.async_add_executor_job
         )
         self.history: list[Observation] = []
+        self._holding_clouds_at_dusk = False
         self._location: tuple[float, float] | None = None
         self._entry = entry
         self._task: Task[None] | None = None
@@ -93,12 +95,13 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         if location != self._location:
             self._location = location
             self.history.clear()
+            self._holding_clouds_at_dusk = False
             self.client.checked.clear()
 
     async def _update_cloud(self, now: datetime) -> None:
         latitude, longitude, _, angle = self._position(now)
         self._sync_location(latitude, longitude)
-        if angle <= -6:
+        if angle < MIN_COD_SOLAR_ELEVATION:
             return
         previous = self.history[-1] if self.history else None
         try:
@@ -134,11 +137,19 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         self._sync_location(latitude, longitude)
         clear = clear_sky_lux(angle, altitude, now)
         latest = self.history[-1] if self.history else None
+        fresh = latest is not None and now - latest.observed <= _MAX_AGE
+        # Carry a fresh correction into dusk so expiring a scan doesn't cause a
+        # jump to clear-sky lux. The model fades the correction to zero at -6°.
+        self._holding_clouds_at_dusk = (
+            -6 < angle < MIN_COD_SOLAR_ELEVATION
+            and angle <= self._position(now - timedelta(minutes=1))[3]
+            and (fresh or self._holding_clouds_at_dusk)
+        )
         if angle <= -6:
             status = "night" if angle <= -18 else "twilight"
         elif not sectors(latitude, longitude):
             status = "outside_coverage"
-        elif latest is not None and now - latest.observed <= _MAX_AGE:
+        elif latest is not None and (fresh or self._holding_clouds_at_dusk):
             depth = mean(item.depth for item in self.history)
             fraction = mean(item.cloud_fraction for item in self.history)
             return Estimate(
@@ -149,6 +160,7 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
                 fraction,
                 latest,
                 "satellite",
+                self._holding_clouds_at_dusk,
             )
         else:
             status = "stale" if latest else "waiting_for_scan"

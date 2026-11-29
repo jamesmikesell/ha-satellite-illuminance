@@ -5,15 +5,26 @@ from itertools import pairwise
 from math import cos, exp, log, pi, radians, sin
 
 # IALA G1038 reference levels in lux, interpolated in log space.
+CIVIL_TWILIGHT_LUX = 3.4
+HORIZON_LUX = 732
 TWILIGHT = (
     (-18, 0.000651),
     (-12, 0.00831),
-    (-6, 3.4),
+    (-6, CIVIL_TWILIGHT_LUX),
     (-5, 10.8),
     (-0.8, 453),
     (-0.25, 600),
-    (0, 732),
+    (0, HORIZON_LUX),
 )
+
+
+def _twilight_lux(elevation: float) -> float:
+    for (left, low), (right, high) in pairwise(TWILIGHT):
+        if elevation <= right:
+            return exp(
+                log(low) + (log(high) - log(low)) * (elevation - left) / (right - left)
+            )
+    return HORIZON_LUX
 
 
 def clear_sky_lux(elevation: float, altitude: float, now: datetime) -> float:
@@ -21,13 +32,7 @@ def clear_sky_lux(elevation: float, altitude: float, now: datetime) -> float:
     if elevation < -18:
         return 0.0
     if elevation <= 0:
-        for (left, low), (right, high) in pairwise(TWILIGHT):
-            if elevation <= right:
-                return exp(
-                    log(low)
-                    + (log(high) - log(low)) * (elevation - left) / (right - left)
-                )
-
+        return _twilight_lux(elevation)
     altitude = min(9000, max(-500, altitude))
     mu = sin(radians(elevation))
     # Kasten–Young relative air mass, corrected for standard local pressure.
@@ -41,19 +46,28 @@ def clear_sky_lux(elevation: float, altitude: float, now: datetime) -> float:
     daylight = 120 * cg1 * extra * mu * exp(-cg2 * air_mass * (fh1 + 2 * fh2))
     # Blend the empirical near-horizon curve into the clear-sky model by 5 degrees.
     weight = min(1.0, elevation / 5)
-    return (1 - weight) * (732 + (4760 - 732) * weight) + weight * daylight
+    return (1 - weight) * (
+        HORIZON_LUX + (4760 - HORIZON_LUX) * weight
+    ) + weight * daylight
 
 
 def cloud_transmission(elevation: float, depth: float, cloud_fraction: float) -> float:
     """Apply a conservative two-stream approximation to the cloudy fraction."""
     # The disk-mean COD includes zero-depth clear pixels. Recover cloudy COD
     # before converting it to transmission, which is nonlinear in optical depth.
-    if not cloud_fraction:
+    if not cloud_fraction or elevation <= -6:
         return 1.0
     cloudy_depth = depth / cloud_fraction
     # Approximate slant path for daylight, limiting it in the near-horizon
-    # diffuse regime. Fade the correction through civil twilight.
+    # diffuse regime.
     path_cosine = max(0.35, sin(radians(elevation)))
     cloudy_transmission = 1 / (1 + (1 - 0.85) * cloudy_depth / path_cosine)
-    weight = min(1.0, max(0.0, (elevation + 6) / 6))
-    return 1 - weight * cloud_fraction * (1 - cloudy_transmission)
+    transmission = 1 - cloud_fraction * (1 - cloudy_transmission)
+    if elevation >= 0:
+        return transmission
+    # Fade in log-lux space so a fixed cloud correction dims continuously
+    # from its sunset value to the clear-sky end of civil twilight.
+    weight = log(_twilight_lux(elevation) / CIVIL_TWILIGHT_LUX) / log(
+        HORIZON_LUX / CIVIL_TWILIGHT_LUX
+    )
+    return transmission**weight

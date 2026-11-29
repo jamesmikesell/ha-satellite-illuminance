@@ -18,7 +18,7 @@ from astral import Observer
 from astral.sun import elevation
 from requests import Session
 
-from .const import MAX_CLOUD_AGE_MINUTES
+from .const import MAX_CLOUD_AGE_MINUTES, MIN_COD_SOLAR_ELEVATION
 
 EARTH_RADIUS = 6371.0
 MAJOR = 6378137.0
@@ -376,7 +376,7 @@ class GoesClient:
                             observed,
                             with_refraction=False,
                         )
-                        <= 0
+                        < MIN_COD_SOLAR_ELEVATION
                     ):
                         continue
                     masks = await self._files(source, prefix)
