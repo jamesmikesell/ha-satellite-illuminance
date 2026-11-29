@@ -20,10 +20,36 @@ from homeassistant.util import dt as dt_util
 
 from .const import MAX_CLOUD_AGE_MINUTES, MIN_COD_SOLAR_ELEVATION
 from .goes import GoesClient, Observation, sectors
-from .model import clear_sky_lux, cloud_transmission
+from .model import clear_sky_lux, cloud_transmission, fade_cloud_transmission
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_AGE = timedelta(minutes=MAX_CLOUD_AGE_MINUTES)
+_MASK_TRANSITION = timedelta(minutes=5)
+_COD_TRANSITION = timedelta(minutes=10)
+# An overcast mask without COD gets a conservative, uncalibrated reduction.
+_MASK_ONLY_ATTENUATION = 0.30
+
+
+def progress(elapsed: timedelta, duration: timedelta) -> float:
+    """Return the fraction of a timed transition that has elapsed."""
+    return min(1.0, max(0.0, elapsed / duration))
+
+
+@dataclass
+class MaskTransition:
+    """Blend successive averaged cloud masks over one polling interval."""
+
+    started: datetime
+    initial_cover: float
+    initial_weight: float
+    target: float
+
+    def at(self, now: datetime) -> tuple[float, float]:
+        weight = progress(now - self.started, _MASK_TRANSITION)
+        return (
+            (1 - weight) * self.initial_cover + weight * self.target,
+            (1 - weight) * self.initial_weight + weight,
+        )
 
 
 @dataclass(frozen=True)
@@ -38,6 +64,8 @@ class Estimate:
     scan: Observation | None
     status: str
     cloud_data_held_for_dusk: bool = False
+    mask: Observation | None = None
+    mask_weight: float = 0.0
 
 
 class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
@@ -59,6 +87,9 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
             async_get_clientsession(hass), hass.async_add_executor_job
         )
         self.history: list[Observation] = []
+        self._mask_history: list[Observation] = []
+        self._mask_transition: MaskTransition | None = None
+        self._cod_handoff: datetime | None = None
         self._holding_clouds_at_dusk = False
         self._location: tuple[float, float] | None = None
         self._entry = entry
@@ -95,18 +126,23 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         if location != self._location:
             self._location = location
             self.history.clear()
+            self._mask_history.clear()
+            self._mask_transition = None
+            self._cod_handoff = None
             self._holding_clouds_at_dusk = False
             self.client.checked.clear()
 
     async def _update_cloud(self, now: datetime) -> None:
         latitude, longitude, _, angle = self._position(now)
         self._sync_location(latitude, longitude)
-        if angle < MIN_COD_SOLAR_ELEVATION:
+        if angle <= -6:
             return
-        previous = self.history[-1] if self.history else None
+        mask_only = angle < MIN_COD_SOLAR_ELEVATION
+        history = self._mask_history if mask_only else self.history
+        previous = history[-1] if history else None
         try:
             scan = await self.client.latest(
-                now, latitude, longitude, self.radius, previous
+                now, latitude, longitude, self.radius, previous, mask_only=mask_only
             )
         except (
             ClientError,
@@ -125,11 +161,29 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
             # Any cache entries created during this request belong to the old location.
             self.client.checked.clear()
             return
-        if scan is not None:
-            cutoff = scan.observed - self.smoothing
-            self.history = [item for item in self.history if item.observed >= cutoff]
-            self.history.append(scan)
-            await self.async_request_refresh()
+        if scan is None:
+            return
+        received = dt_util.utcnow()
+        if mask_only:
+            cover, weight, _ = self._mask_at(received)
+        elif previous is None or received - previous.observed > _MAX_AGE:
+            _, weight, _ = self._mask_at(received)
+            self._cod_handoff = received if weight else None
+        cutoff = scan.observed - self.smoothing
+        history[:] = [item for item in history if item.observed >= cutoff]
+        history.append(scan)
+        if mask_only:
+            target = mean(item.cloud_fraction for item in history)
+            self._mask_transition = MaskTransition(received, cover, weight, target)
+        await self.async_request_refresh()
+
+    def _mask_at(self, now: datetime) -> tuple[float, float, Observation | None]:
+        if not self._mask_history or self._mask_transition is None:
+            return 0.0, 0.0, None
+        latest = self._mask_history[-1]
+        freshness = progress(_MAX_AGE - (now - latest.observed), _COD_TRANSITION)
+        cover, weight = self._mask_transition.at(now)
+        return cover * freshness, weight * freshness, latest
 
     async def _async_update_data(self) -> Estimate:
         now = dt_util.utcnow()
@@ -147,13 +201,40 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         )
         if angle <= -6:
             status = "night" if angle <= -18 else "twilight"
-        elif not sectors(latitude, longitude):
-            status = "outside_coverage"
-        elif latest is not None and (fresh or self._holding_clouds_at_dusk):
-            depth = mean(item.depth for item in self.history)
+            return Estimate(clear, clear, angle, None, None, None, status)
+        if not sectors(latitude, longitude):
+            return Estimate(clear, clear, angle, None, None, None, "outside_coverage")
+
+        cover, mask_weight, mask = self._mask_at(now)
+        if latest is not None and (fresh or self._holding_clouds_at_dusk):
+            depth = mean(item.depth for item in self.history if item.depth is not None)
             fraction = mean(item.cloud_fraction for item in self.history)
+            transmission = cloud_transmission(angle, depth, fraction)
+            if self._holding_clouds_at_dusk:
+                # Keep the daytime optical depth of the cloudy pixels while
+                # the mask updates how much of the area those clouds occupy.
+                overcast = (
+                    cloud_transmission(angle, depth / fraction, 1)
+                    if fraction
+                    else 1 - _MASK_ONLY_ATTENUATION
+                )
+                transmission = (
+                    transmission * (1 - mask_weight)
+                    + mask_weight
+                    - cover * (1 - overcast)
+                )
+                fraction = fraction * (1 - mask_weight) + cover
+            elif self._cod_handoff is not None:
+                blend = progress(now - self._cod_handoff, _COD_TRANSITION)
+                transmission = blend * transmission + (1 - blend) * (
+                    1 - cover * _MASK_ONLY_ATTENUATION
+                )
+                mask_weight *= 1 - blend
+                fraction = fraction * blend + cover * (1 - blend)
+            else:
+                mask_weight = 0.0
             return Estimate(
-                clear * cloud_transmission(angle, depth, fraction),
+                clear * fade_cloud_transmission(angle, transmission),
                 clear,
                 angle,
                 depth,
@@ -161,7 +242,21 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
                 latest,
                 "satellite",
                 self._holding_clouds_at_dusk,
+                mask if mask_weight else None,
+                mask_weight,
             )
-        else:
-            status = "stale" if latest else "waiting_for_scan"
+        if mask is not None and mask_weight:
+            transmission = 1 - cover * _MASK_ONLY_ATTENUATION
+            return Estimate(
+                clear * fade_cloud_transmission(angle, transmission),
+                clear,
+                angle,
+                None,
+                cover / mask_weight,
+                mask,
+                "infrared_cloud_mask",
+                mask=mask,
+                mask_weight=mask_weight,
+            )
+        status = "stale" if latest else "waiting_for_scan"
         return Estimate(clear, clear, angle, None, None, None, status)

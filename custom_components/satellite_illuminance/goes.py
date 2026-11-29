@@ -3,6 +3,7 @@
 import asyncio
 import re
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from io import RawIOBase
@@ -110,7 +111,7 @@ class Observation:
     """Quality-screened area means for a single scan."""
 
     observed: datetime
-    depth: float
+    depth: float | None
     cloud_fraction: float
     valid_fraction: float
     source: Sector
@@ -205,7 +206,7 @@ def _nearest(axis: np.ndarray, points: np.ndarray) -> np.ndarray:
 
 
 def sample(
-    cod_file: RawIOBase,
+    cod_file: RawIOBase | None,
     mask_file: RawIOBase,
     source: Sector,
     observed: datetime,
@@ -214,14 +215,17 @@ def sample(
     radius: float,
 ) -> Observation | None:
     """Read only the local grid window and combine matching COD and ACM pixels."""
-    with h5py.File(cod_file) as cod, h5py.File(mask_file) as mask:
+    with ExitStack() as stack:
+        mask = stack.enter_context(h5py.File(mask_file))
+        cod = stack.enter_context(h5py.File(cod_file)) if cod_file is not None else None
+        grid = cod if cod is not None else mask
         origin = _scalar(
-            cod["goes_imager_projection"], "longitude_of_projection_origin"
+            grid["goes_imager_projection"], "longitude_of_projection_origin"
         )
         center = scan_angles(latitude, longitude, origin)
         if center is None:
             return None
-        x, y = _axis(cod["x"]), _axis(cod["y"])
+        x, y = _axis(grid["x"]), _axis(grid["y"])
         if any(
             point < axis.min() - abs(axis[1] - axis[0]) / 2
             or point > axis.max() + abs(axis[1] - axis[0]) / 2
@@ -241,43 +245,60 @@ def sample(
                 return None
             inside.flat[np.nanargmin(distance)] = True
 
-        mask_x, mask_y = _nearest(_axis(mask["x"]), x), _nearest(_axis(mask["y"]), y)
-        mask_cols = slice(int(mask_x.min()), int(mask_x.max()) + 1)
-        mask_rows = slice(int(mask_y.min()), int(mask_y.max()) + 1)
-        indices = np.ix_(mask_y - mask_rows.start, mask_x - mask_cols.start)
-        classes = mask["ACM"][mask_rows, mask_cols][indices]
-        mask_quality = mask["DQF"][mask_rows, mask_cols][indices]
+        if cod is None:
+            classes = mask["ACM"][rows, cols]
+            mask_quality = mask["DQF"][rows, cols]
+        else:
+            mask_x, mask_y = (
+                _nearest(_axis(mask["x"]), x),
+                _nearest(_axis(mask["y"]), y),
+            )
+            mask_cols = slice(int(mask_x.min()), int(mask_x.max()) + 1)
+            mask_rows = slice(int(mask_y.min()), int(mask_y.max()) + 1)
+            indices = np.ix_(mask_y - mask_rows.start, mask_x - mask_cols.start)
+            classes = mask["ACM"][mask_rows, mask_cols][indices]
+            mask_quality = mask["DQF"][mask_rows, mask_cols][indices]
         clear = (classes <= 1) & (mask_quality == 0)
         cloudy = np.isin(classes, (2, 3)) & (mask_quality == 0)
-        dataset = cod["COD"]
-        raw = dataset[rows, cols]
-        quality = cod["DQF"][rows, cols]
-        # DQF bits for no daytime retrieval, snow/ice, or glint.
-        # Other degraded retrievals can carry useful thin/thick bounds.
-        rejected = 1 | 8 | 64
-        minimum, maximum = dataset.attrs["valid_range"]
-        retrieved = (
-            cloudy & (raw >= minimum) & (raw <= maximum) & ((quality & rejected) == 0)
-        )
+        retrieved = cloudy
+        dataset = None
+        if cod is not None:
+            dataset = cod["COD"]
+            raw = dataset[rows, cols]
+            quality = cod["DQF"][rows, cols]
+            # DQF bits for no daytime retrieval, snow/ice, or glint.
+            # Other degraded retrievals can carry useful thin/thick bounds.
+            rejected = 1 | 8 | 64
+            minimum, maximum = dataset.attrs["valid_range"]
+            retrieved = (
+                cloudy
+                & (raw >= minimum)
+                & (raw <= maximum)
+                & ((quality & rejected) == 0)
+            )
         valid = inside & (clear | retrieved)
         count = int(np.count_nonzero(valid))
         valid_fraction = count / int(np.count_nonzero(inside))
         if valid_fraction < 0.5:
             return None
-        values = raw[inside & retrieved] * _scalar(dataset, "scale_factor") + _scalar(
-            dataset, "add_offset"
-        )
+        cloudy_count = int(np.count_nonzero(inside & retrieved))
+        depth = None
+        if dataset is not None:
+            values = raw[inside & retrieved] * _scalar(
+                dataset, "scale_factor"
+            ) + _scalar(dataset, "add_offset")
+            depth = float(values.sum() / count)
         return Observation(
             observed,
-            float(values.sum() / count),
-            len(values) / count,
+            depth,
+            cloudy_count / count,
             valid_fraction,
             source,
         )
 
 
 def _sample_remote(
-    cod: SceneFile,
+    cod: SceneFile | None,
     mask: SceneFile,
     source: Sector,
     observed: datetime,
@@ -286,11 +307,18 @@ def _sample_remote(
     radius: float,
 ) -> Observation | None:
     deadline = monotonic() + 45
-    with (
-        Session() as session,
-        SceneReader(session, source.url + cod.key, cod.size, deadline) as cod_file,
-        SceneReader(session, source.url + mask.key, mask.size, deadline) as mask_file,
-    ):
+    with ExitStack() as stack:
+        session = stack.enter_context(Session())
+        mask_file = stack.enter_context(
+            SceneReader(session, source.url + mask.key, mask.size, deadline)
+        )
+        cod_file = (
+            stack.enter_context(
+                SceneReader(session, source.url + cod.key, cod.size, deadline)
+            )
+            if cod is not None
+            else None
+        )
         return sample(
             cod_file, mask_file, source, observed, latitude, longitude, radius
         )
@@ -302,7 +330,7 @@ class GoesClient:
     def __init__(self, session: ClientSession, executor: Callable[..., Any]) -> None:
         self.session = session
         self.executor = executor
-        self.checked: dict[Sector, str] = {}
+        self.checked: dict[tuple[Sector, bool], str] = {}
 
     async def _get(self, url: str, **kwargs: Any) -> bytes:
         async with self.session.get(url, timeout=TIMEOUT, **kwargs) as response:
@@ -326,11 +354,14 @@ class GoesClient:
         longitude: float,
         radius: float,
         previous: Observation | None,
+        *,
+        mask_only: bool = False,
     ) -> Observation | None:
         """Try CONUS first, then full disk, keeping a newer good scan if present."""
         cutoff = now - timedelta(minutes=MAX_CLOUD_AGE_MINUTES)
         hours = {time.strftime("%Y/%j/%H") for time in (now, cutoff)}
         error = None
+        product = "ACM" if mask_only else "COD"
         for source in sectors(latitude, longitude):
             if (
                 previous is not None
@@ -343,16 +374,16 @@ class GoesClient:
             try:
                 groups = await asyncio.gather(
                     *(
-                        self._files(source, f"ABI-L2-COD{source.name}/{hour}/")
+                        self._files(source, f"ABI-L2-{product}{source.name}/{hour}/")
                         for hour in sorted(hours)
                     )
                 )
-                for cod in sorted(
+                for scene in sorted(
                     (file for group in groups for file in group),
                     key=lambda file: file.key,
                     reverse=True,
                 ):
-                    key = cod.key
+                    key = scene.key
                     match = SCAN.search(key)
                     if match is None:
                         continue
@@ -362,30 +393,32 @@ class GoesClient:
                     if observed > now:
                         continue
                     if observed <= cutoff_for_source or key <= self.checked.get(
-                        source, ""
+                        (source, mask_only), ""
                     ):
                         break
                     if previous is not None and observed <= previous.observed:
                         break
-                    prefix = key.split("_e", 1)[0].replace(
-                        f"COD{source.name}", f"ACM{source.name}"
-                    )
-                    if (
-                        elevation(
-                            Observer(latitude, longitude),
-                            observed,
-                            with_refraction=False,
+                    mask = scene
+                    if not mask_only:
+                        if (
+                            elevation(
+                                Observer(latitude, longitude),
+                                observed,
+                                with_refraction=False,
+                            )
+                            < MIN_COD_SOLAR_ELEVATION
+                        ):
+                            continue
+                        prefix = key.split("_e", 1)[0].replace(
+                            f"COD{source.name}", f"ACM{source.name}"
                         )
-                        < MIN_COD_SOLAR_ELEVATION
-                    ):
-                        continue
-                    masks = await self._files(source, prefix)
-                    if not masks:
-                        continue
-                    mask = max(masks, key=lambda file: file.key)
+                        masks = await self._files(source, prefix)
+                        if not masks:
+                            continue
+                        mask = max(masks, key=lambda file: file.key)
                     observation = await self.executor(
                         _sample_remote,
-                        cod,
+                        None if mask_only else scene,
                         mask,
                         source,
                         observed,
@@ -393,7 +426,7 @@ class GoesClient:
                         longitude,
                         radius,
                     )
-                    self.checked[source] = key
+                    self.checked[source, mask_only] = key
                     if observation is not None:
                         return observation
                     break

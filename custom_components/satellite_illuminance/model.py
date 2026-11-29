@@ -55,14 +55,20 @@ def cloud_transmission(elevation: float, depth: float, cloud_fraction: float) ->
     """Apply a conservative two-stream approximation to the cloudy fraction."""
     # The disk-mean COD includes zero-depth clear pixels. Recover cloudy COD
     # before converting it to transmission, which is nonlinear in optical depth.
-    if not cloud_fraction or elevation <= -6:
+    if not cloud_fraction:
         return 1.0
     cloudy_depth = depth / cloud_fraction
     # Approximate slant path for daylight, limiting it in the near-horizon
     # diffuse regime.
     path_cosine = max(0.35, sin(radians(elevation)))
     cloudy_transmission = 1 / (1 + (1 - 0.85) * cloudy_depth / path_cosine)
-    transmission = 1 - cloud_fraction * (1 - cloudy_transmission)
+    return 1 - cloud_fraction * (1 - cloudy_transmission)
+
+
+def fade_cloud_transmission(elevation: float, transmission: float) -> float:
+    """Apply the civil-twilight fade to a cloud transmission factor."""
+    if elevation <= -6:
+        return 1.0
     if elevation >= 0:
         return transmission
     # Fade in log-lux space so a fixed cloud correction dims continuously

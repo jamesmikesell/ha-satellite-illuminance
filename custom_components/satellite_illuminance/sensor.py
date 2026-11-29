@@ -54,7 +54,6 @@ class OutdoorIlluminanceSensor(CoordinatorEntity[IlluminanceCoordinator], Sensor
         }
         if data.scan is not None:
             attributes.update(
-                cloud_optical_depth=round(data.depth, 2),
                 cloud_fraction=round(data.cloud_fraction, 3),
                 cloud_data_held_for_dusk=data.cloud_data_held_for_dusk,
                 valid_pixel_fraction=round(data.scan.valid_fraction, 3),
@@ -63,5 +62,12 @@ class OutdoorIlluminanceSensor(CoordinatorEntity[IlluminanceCoordinator], Sensor
                 if data.scan.source.name == "C"
                 else "Full Disk",
                 satellite_scan_time=data.scan.observed.isoformat(),
+            )
+        if data.depth is not None:
+            attributes["cloud_optical_depth"] = round(data.depth, 2)
+        if data.mask is not None:
+            attributes.update(
+                infrared_mask_scan_time=data.mask.observed.isoformat(),
+                infrared_mask_weight=round(data.mask_weight, 3),
             )
         return attributes
