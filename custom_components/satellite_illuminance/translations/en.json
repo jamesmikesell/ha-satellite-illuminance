@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Satellite Illuminance",
+        "description": "Estimate outdoor illuminance at your Home Assistant location using the sun and public NOAA satellite data.",
+        "data": {
+          "radius_km": "Cloud sampling radius",
+          "smoothing_minutes": "Cloud averaging window"
+        },
+        "data_description": {
+          "radius_km": "Average cloud pixels within 2 to 50 km of your home. Satellite pixels get larger toward the edge of the image.",
+          "smoothing_minutes": "Average scans over up to 120 minutes. Set to 0 to use only the latest scan."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Satellite Illuminance is already set up for this Home Assistant location."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Cloud sampling",
+        "data": {
+          "radius_km": "Cloud sampling radius",
+          "smoothing_minutes": "Cloud averaging window"
+        },
+        "data_description": {
+          "radius_km": "Average cloud pixels within 2 to 50 km of your home.",
+          "smoothing_minutes": "Average scans over up to 120 minutes. Set to 0 to use only the latest scan."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "outdoor_illuminance": {
+        "name": "Outdoor illuminance"
+      }
+    }
+  }
+}
