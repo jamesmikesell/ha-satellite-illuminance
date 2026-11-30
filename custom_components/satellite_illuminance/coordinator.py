@@ -5,7 +5,6 @@ from asyncio import Task, gather
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from statistics import mean
 from xml.etree.ElementTree import ParseError
 
 from aiohttp import ClientError
@@ -25,7 +24,6 @@ from .twilight import blend_weight, predict_lux
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_AGE = timedelta(minutes=MAX_CLOUD_AGE_MINUTES)
-_MASK_TRANSITION = timedelta(minutes=5)
 _COD_TRANSITION = timedelta(minutes=10)
 _MASK_EXPIRY_FADE = timedelta(minutes=10)
 _CLOUD_POLL_INTERVAL = timedelta(minutes=5)
@@ -39,21 +37,48 @@ def progress(elapsed: timedelta, duration: timedelta) -> float:
     return min(1.0, max(0.0, elapsed / duration))
 
 
-@dataclass
-class MaskTransition:
-    """Blend successive averaged cloud masks over one polling interval."""
+class CloudHistory:
+    """Average each scan over the time it was the latest available sample."""
 
-    started: datetime
-    initial_cover: float
-    initial_weight: float
-    target: float
+    def __init__(self, window: timedelta) -> None:
+        self._window = window
+        self._samples: list[tuple[datetime, Observation]] = []
 
-    def at(self, now: datetime) -> tuple[float, float]:
-        weight = progress(now - self.started, _MASK_TRANSITION)
-        return (
-            (1 - weight) * self.initial_cover + weight * self.target,
-            (1 - weight) * self.initial_weight + weight,
-        )
+    @property
+    def latest(self) -> Observation | None:
+        return self._samples[-1][1] if self._samples else None
+
+    def clear(self) -> None:
+        self._samples.clear()
+
+    def append(self, received: datetime, scan: Observation) -> None:
+        cutoff = received - self._window
+        self._samples.append((received, scan))
+        # Keep the sample spanning the start of the window.
+        while len(self._samples) > 1 and self._samples[1][0] <= cutoff:
+            del self._samples[0]
+
+    def average(self, now: datetime) -> tuple[float | None, float]:
+        cutoff = now - self._window
+        end = now
+        total_seconds = depth_seconds = fraction_sum = depth_sum = 0.0
+        for received, scan in reversed(self._samples):
+            start = max(received, cutoff)
+            seconds = (end - start).total_seconds()
+            if seconds > 0:
+                total_seconds += seconds
+                fraction_sum += seconds * scan.cloud_fraction
+                if scan.depth is not None:
+                    depth_seconds += seconds
+                    depth_sum += seconds * scan.depth
+            if start == cutoff:
+                break
+            end = received
+        if total_seconds:
+            depth = depth_sum / depth_seconds if depth_seconds else None
+            return depth, fraction_sum / total_seconds
+        _, scan = self._samples[-1]
+        return scan.depth, scan.cloud_fraction
 
 
 @dataclass(frozen=True)
@@ -93,13 +118,12 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
             update_interval=timedelta(minutes=1),
         )
         self.radius = radius
-        self.smoothing = timedelta(minutes=smoothing)
         self.client = GoesClient(
             async_get_clientsession(hass), hass.async_add_executor_job
         )
-        self.history: list[Observation] = []
-        self._mask_history: list[Observation] = []
-        self._mask_transition: MaskTransition | None = None
+        window = timedelta(minutes=smoothing)
+        self.history = CloudHistory(window)
+        self._mask_history = CloudHistory(window)
         self._cod_handoff: datetime | None = None
         self._holding_clouds_at_dusk = False
         self._twilight_model = twilight_model
@@ -142,7 +166,6 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
             self._location = location
             self.history.clear()
             self._mask_history.clear()
-            self._mask_transition = None
             self._cod_handoff = None
             self._holding_clouds_at_dusk = False
             self.client.checked.clear()
@@ -209,7 +232,7 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
     ) -> None:
         mask_only = angle < MIN_COD_SOLAR_ELEVATION
         history = self._mask_history if mask_only else self.history
-        previous = history[-1] if history else None
+        previous = history.latest
         try:
             scan = await self.client.latest(
                 now, latitude, longitude, self.radius, previous, mask_only=mask_only
@@ -234,26 +257,21 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         if scan is None:
             return
         received = dt_util.utcnow()
-        if mask_only:
-            cover, weight, _ = self._mask_at(received)
-        elif previous is None or received - previous.observed > _MAX_AGE:
-            _, weight, _ = self._mask_at(received)
-            self._cod_handoff = received if weight else None
-        cutoff = scan.observed - self.smoothing
-        history[:] = [item for item in history if item.observed >= cutoff]
-        history.append(scan)
-        if mask_only:
-            target = mean(item.cloud_fraction for item in history)
-            self._mask_transition = MaskTransition(received, cover, weight, target)
+        if previous is None or received - previous.observed > _MAX_AGE:
+            history.clear()
+            if not mask_only:
+                _, weight, _ = self._mask_at(received)
+                self._cod_handoff = received if weight else None
+        history.append(received, scan)
         await self.async_request_refresh()
 
     def _mask_at(self, now: datetime) -> tuple[float, float, Observation | None]:
-        if not self._mask_history or self._mask_transition is None:
+        latest = self._mask_history.latest
+        if latest is None:
             return 0.0, 0.0, None
-        latest = self._mask_history[-1]
         freshness = progress(_MAX_AGE - (now - latest.observed), _MASK_EXPIRY_FADE)
-        cover, weight = self._mask_transition.at(now)
-        return cover * freshness, weight * freshness, latest
+        _, cover = self._mask_history.average(now)
+        return cover * freshness, freshness, latest
 
     async def _async_update_data(self) -> Estimate:
         now = dt_util.utcnow()
@@ -289,7 +307,7 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         angle: float,
         clear: float,
     ) -> Estimate:
-        latest = self.history[-1] if self.history else None
+        latest = self.history.latest
         fresh = latest is not None and now - latest.observed <= _MAX_AGE
         # Carry a fresh correction into dusk so expiring a scan doesn't cause a
         # jump to clear-sky lux. The model fades the correction to zero at -6°.
@@ -306,8 +324,8 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
 
         cover, mask_weight, mask = self._mask_at(now)
         if latest is not None and (fresh or self._holding_clouds_at_dusk):
-            depth = mean(item.depth for item in self.history if item.depth is not None)
-            fraction = mean(item.cloud_fraction for item in self.history)
+            depth, fraction = self.history.average(now)
+            assert depth is not None  # The daytime history contains COD scans.
             transmission = cloud_transmission(angle, depth, fraction)
             if self._holding_clouds_at_dusk:
                 # Keep the daytime optical depth of the cloudy pixels while

@@ -10,7 +10,7 @@
         },
         "data_description": {
           "radius_km": "Average cloud pixels within 2 to 50 km of your home. Satellite pixels get larger toward the edge of the image.",
-          "smoothing_minutes": "Average scans over up to 120 minutes. Set to 0 to use only the latest scan."
+          "smoothing_minutes": "Weight scans by how long they were the latest available within the window. Set to 0 to use the latest scan immediately."
         }
       }
     },
@@ -28,7 +28,7 @@
         },
         "data_description": {
           "radius_km": "Average cloud pixels within 2 to 50 km of your home.",
-          "smoothing_minutes": "Average scans over up to 120 minutes. Set to 0 to use only the latest scan."
+          "smoothing_minutes": "Weight scans by how long they were the latest available within the window. Set to 0 to use the latest scan immediately."
         }
       }
     }
