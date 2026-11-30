@@ -1,0 +1,51 @@
+{
+  "candidate": "mask_all_raw",
+  "efficacy_lm_per_w": 120.0,
+  "target": "ground global horizontal irradiance W/m2",
+  "domain_elevation_deg": [
+    -6,
+    15
+  ],
+  "training_days": [
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29"
+  ],
+  "training_stations": 114,
+  "training_records": 11990,
+  "matched_sha256": "244891d2ed808901c52ed0eee04b4c7346c14461064d833902dca994ae3f5c49",
+  "input_order": [
+    "log1p(clear_ghi_wm2)",
+    "dusk",
+    "cloud_fraction",
+    "cloud_fraction_missing",
+    "cod_day_raw",
+    "cod_day_raw_missing",
+    "cod_night_raw",
+    "cod_night_raw_missing",
+    "cloud_height_km",
+    "cloud_height_km_missing"
+  ],
+  "intercept": 1.4609714945690924,
+  "coefficients": [
+    0.7487964721389784,
+    -0.056265049385157015,
+    0.06314621098079584,
+    0.0,
+    -0.673800261822091,
+    -0.5227479969724221,
+    -0.5040306591106313,
+    0.6168651093878665,
+    -0.20098694942543524,
+    0.13429552668893716
+  ],
+  "transformed_medians": {
+    "cloud_fraction": 1.0,
+    "cod_day_raw": 1.0779517283196922,
+    "cod_night_raw": 1.1546934911122955,
+    "cloud_height_km": 2.1914087770433555
+  }
+}

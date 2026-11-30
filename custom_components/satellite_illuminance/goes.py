@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from io import RawIOBase
 from math import asin, atan2, cos, hypot, radians, sin
 from time import monotonic
@@ -29,6 +29,9 @@ NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
 SCAN = re.compile(r"_s(\d{14})_e(\d{14})_")
 TIMEOUT = ClientTimeout(total=45, connect=10)
 BLOCK_SIZE = 64 * 1024
+TWILIGHT_PRODUCTS = ("ACMC", "CODC", "ACHAC")
+TWILIGHT_SCAN_AGE = timedelta(minutes=20)
+TWILIGHT_FIELDS = ("cloud_fraction", "cod_day_raw", "cod_night_raw", "cloud_height_km")
 
 
 @dataclass(frozen=True)
@@ -324,6 +327,90 @@ def _sample_remote(
         )
 
 
+def sample_twilight_grid(
+    product: str, scene: h5py.File, station_rows: list[dict], radius: float
+):
+    origin = _scalar(scene["goes_imager_projection"], "longitude_of_projection_origin")
+    x, y = _axis(scene["x"]), _axis(scene["y"])
+    dataset = scene[{"ACMC": "ACM", "CODC": "COD", "ACHAC": "HT"}[product]]
+    quality = scene["DQF"]
+    for row in station_rows:
+        lat, lon = float(row["latitude"]), float(row["longitude"])
+        center = scan_angles(lat, lon, origin)
+        if center is None or any(
+            point < min(axis[0], axis[-1]) - abs(axis[1] - axis[0]) / 2
+            or point > max(axis[0], axis[-1]) + abs(axis[1] - axis[0]) / 2
+            for axis, point in zip((x, y), center, strict=True)
+        ):
+            continue
+        width = 1.1 * radius * 1000 / HEIGHT
+        cols, rows = (
+            _window(x, center[0], width),
+            _window(y, center[1], width),
+        )
+        distance = _distance(x[cols][None, :], y[rows][:, None], lat, lon, origin)
+        inside = distance <= radius
+        if not inside.any():
+            if not np.isfinite(distance).any():
+                continue
+            inside.flat[np.nanargmin(distance)] = True
+        raw, flags = dataset[rows, cols][inside], quality[rows, cols][inside]
+        if product == "ACMC":
+            valid = (raw <= 3) & (flags == 0)
+            coverage = float(valid.mean())
+            row["mask_valid_fraction"] = coverage
+            if coverage >= 0.5:
+                row["cloud_fraction"] = float((raw[valid] >= 2).mean())
+            continue
+        lower, upper = dataset.attrs["valid_range"]
+        valid = (raw >= lower) & (raw <= upper)
+        scale = _scalar(dataset, "scale_factor")
+        offset = _scalar(dataset, "add_offset")
+        values = raw * scale + offset
+        if product == "ACHAC":
+            valid &= flags == 0
+            if valid.any():
+                row["cloud_height_km"] = float(np.median(values[valid]) / 1000)
+            continue
+        valid &= (flags & (8 | 64)) == 0
+        if valid.any():
+            row["cod_nonconvergent_fraction"] = float(((flags[valid] & 32) != 0).mean())
+            row["cod_twilight_fraction"] = float(((flags[valid] & 16) != 0).mean())
+            row["cod_above_bound_fraction"] = float(
+                (values[valid] > np.where((flags[valid] & 1) == 0, 50, 8)).mean()
+            )
+        for regime, bit, opposite, lo, hi in (
+            ("day", 1, 2, 0.5, 50),
+            ("night", 2, 1, 1, 8),
+        ):
+            selected = valid & ((flags & bit) == 0) & ((flags & opposite) != 0)
+            if selected.any():
+                row[f"cod_{regime}_raw"] = float(np.median(values[selected]))
+            screened = selected & ((flags & 32) == 0) & (values >= lo) & (values <= hi)
+            if screened.any():
+                row[f"cod_{regime}_qc"] = float(np.median(values[screened]))
+
+
+def _sample_twilight_remote(
+    product: str,
+    file: SceneFile,
+    source: Sector,
+    latitude: float,
+    longitude: float,
+    radius: float,
+) -> dict[str, float]:
+    point = {"latitude": latitude, "longitude": longitude}
+    with (
+        Session() as session,
+        SceneReader(
+            session, source.url + file.key, file.size, monotonic() + 45
+        ) as reader,
+        h5py.File(reader) as scene,
+    ):
+        sample_twilight_grid(product, scene, [point], radius)
+    return {field: point[field] for field in TWILIGHT_FIELDS if field in point}
+
+
 class GoesClient:
     """Find matching scans from the public GOES buckets."""
 
@@ -331,6 +418,7 @@ class GoesClient:
         self.session = session
         self.executor = executor
         self.checked: dict[tuple[Sector, bool], str] = {}
+        self.twilight_samples: dict[str, tuple[str, dict[str, float]]] = {}
 
     async def _get(self, url: str, **kwargs: Any) -> bytes:
         async with self.session.get(url, timeout=TIMEOUT, **kwargs) as response:
@@ -346,6 +434,72 @@ class GoesClient:
             if (key := item.findtext("s3:Key", namespaces=NS))
             and (size := item.findtext("s3:Size", namespaces=NS))
         ]
+
+    async def twilight_features(
+        self, now: datetime, latitude: float, longitude: float, radius: float
+    ) -> dict[str, float]:
+        """Sample the fitted model's three independently delivered CONUS products."""
+        source = next(
+            (item for item in sectors(latitude, longitude) if item.name == "C"), None
+        )
+        if source is None:
+            return {}
+        oldest = now - TWILIGHT_SCAN_AGE
+        hours = {time.strftime("%Y/%j/%H") for time in (now, oldest)}
+
+        async def fetch(product: str) -> dict[str, float]:
+            try:
+                groups = await asyncio.gather(
+                    *(
+                        self._files(source, f"ABI-L2-{product}/{hour}/")
+                        for hour in sorted(hours)
+                    )
+                )
+                selected = None
+                for file in sorted(
+                    (file for group in groups for file in group),
+                    key=lambda item: item.key,
+                    reverse=True,
+                ):
+                    match = SCAN.search(file.key)
+                    if match is None:
+                        continue
+                    observed = datetime.strptime(match[2][:13], "%Y%j%H%M%S").replace(
+                        tzinfo=UTC
+                    )
+                    if oldest <= observed <= now:
+                        selected = file
+                        break
+                if selected is None:
+                    return {}
+                cached = self.twilight_samples.get(product)
+                if cached is not None and cached[0] == selected.key:
+                    return cached[1]
+                result = await self.executor(
+                    _sample_twilight_remote,
+                    product,
+                    selected,
+                    source,
+                    latitude,
+                    longitude,
+                    radius,
+                )
+                self.twilight_samples[product] = selected.key, result
+                return result
+            except (
+                ClientError,
+                TimeoutError,
+                ElementTree.ParseError,
+                OSError,
+                KeyError,
+                ValueError,
+            ):
+                return {}
+
+        results = await asyncio.gather(
+            *(fetch(product) for product in TWILIGHT_PRODUCTS)
+        )
+        return {field: value for result in results for field, value in result.items()}
 
     async def latest(
         self,

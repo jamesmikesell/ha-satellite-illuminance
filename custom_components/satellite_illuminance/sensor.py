@@ -51,6 +51,7 @@ class OutdoorIlluminanceSensor(CoordinatorEntity[IlluminanceCoordinator], Sensor
             "clear_sky_lux": round(data.clear_lux, 5),
             "solar_elevation": round(data.elevation, 2),
             "cloud_data_status": data.status,
+            "fitted_model_weight": round(data.fitted_model_weight, 3),
         }
         if data.scan is not None:
             attributes.update(

@@ -26,6 +26,7 @@ from custom_components.satellite_illuminance.const import (
     DOMAIN,
 )
 from custom_components.satellite_illuminance.goes import GoesClient, SceneFile, Sector
+from custom_components.satellite_illuminance.twilight import load_model
 
 MINUTE = timedelta(minutes=1)
 
@@ -89,7 +90,13 @@ async def replay(
         pref_disable_new_entities=False,
         pref_disable_polling=False,
     )
-    tracker = ReplayCoordinator(hass, entry, args.radius, args.smoothing)
+    tracker = ReplayCoordinator(
+        hass,
+        entry,
+        args.radius,
+        args.smoothing,
+        twilight_model=load_model() if args.fitted else None,
+    )
     tracker.client = client
     client.checked.clear()
     rows = []
@@ -113,6 +120,7 @@ async def replay(
                             "cloud_optical_depth": value.depth,
                             "cloud_fraction": value.cloud_fraction,
                             "mask_weight": round(value.mask_weight, 4),
+                            "fitted_model_weight": round(value.fitted_model_weight, 4),
                             "daytime_cod_weight": (
                                 integration.progress(now - handoff, blend)
                                 if handoff
@@ -293,6 +301,11 @@ async def main(args: argparse.Namespace) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--fitted",
+        action="store_true",
+        help="Include the production fitted twilight model",
+    )
     parser.add_argument("--latitude", type=float, required=True)
     parser.add_argument("--longitude", type=float, required=True)
     parser.add_argument(

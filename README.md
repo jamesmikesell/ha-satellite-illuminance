@@ -32,7 +32,7 @@ Change these values from the integration’s **Configure** menu. Home Assistant 
 
 ## Coverage and update timing
 
-- The sensor recalculates solar illuminance about every minute. The integration checks NOAA every five minutes while the Sun is above −6°. It uses daytime COD at 8° and above and the infrared-capable GOES cloud mask in between. The public feed typically has five-minute CONUS scans and ten-minute full-disk scans, plus processing and delivery delay.
+- The sensor recalculates solar illuminance about every minute. The integration checks NOAA every five minutes while the Sun is above −6°. The standard calculation uses daytime COD at 8° and above and the infrared-capable GOES cloud mask in between. The public feed typically has five-minute CONUS scans and ten-minute full-disk scans, plus processing and delivery delay.
 - The integration prefers CONUS when the location lies inside that sector and uses full-disk imagery where needed. The nominal COD pixel size at the satellite’s subpoint is 2 km for CONUS and 4 km for full disk. Footprints grow toward the edge of the satellite view. If a small sampling circle contains zero pixel centers, the integration uses the closest pixel.
 - GOES coverage is regional. The sensor still provides a solar estimate outside coverage or when a usable scan is unavailable. A cloud correction normally expires 30 minutes after the latest accepted scan. When the setting Sun drops below 8°, the integration holds any still-fresh correction and fades it from sunset through the end of civil twilight. [NOAA cloud optical depth retrieval limits](https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ncdc%3AC01508)
 - Downloads use anonymous HTTPS from [NOAA's public GOES archive on AWS](https://registry.opendata.aws/noaa-goes/). Setup requires no account, email address or API key. Home Assistant reads the relevant portions of the scan files and samples your coordinates locally.
@@ -41,6 +41,7 @@ Change these values from the integration’s **Configure** menu. Home Assistant 
 
 | Attribute | Meaning |
 | --- | --- |
+| `fitted_model_weight` | Fraction of the lux estimate supplied by the fitted low-sun model, from 0 to 1. |
 | `clear_sky_lux` | Solar estimate before the cloud correction. |
 | `solar_elevation` | Geometric solar elevation in degrees. |
 | `cloud_data_status` | `satellite` when daytime COD is available, `infrared_cloud_mask` when the cloud mask alone drives the correction, `waiting_for_scan` before a usable scan arrives, `stale` when the last usable daytime scan has aged out, `outside_coverage` beyond usable satellite geometry, and `twilight` or `night` during the darker hours. |
@@ -51,9 +52,28 @@ Change these values from the integration’s **Configure** menu. Home Assistant 
 | `valid_pixel_fraction` | Fraction of eligible pixels with usable observations in the most recent accepted scan. |
 | `satellite`, `satellite_sector`, `satellite_scan_time` | Source and UTC observation time for the most recent accepted scan. |
 
-The cloud and scan attributes appear when the satellite correction is active. For automations that depend on current cloud data, use `cloud_data_status` to distinguish a satellite-adjusted estimate from the solar baseline.
+The cloud and scan attributes describe the standard calculation. The fitted-model weight shows when the fitted estimate contributes. For automations that depend on current cloud data, use `cloud_data_status` to distinguish a satellite-adjusted estimate from the solar baseline.
 
 ## How the estimate works
+
+### Fitted low-sun model
+
+Between 0° and 15° solar elevation, Satellite Illuminance blends in a fitted
+irradiance model wherever it has a usable GOES CONUS cloud mask. The model
+also uses daytime and nighttime optical depth and cloud-top height when
+available. New satellite inputs blend in over 15 minutes, and the fitted
+weight tapers near 0° and 15°. If the low-sun products become unavailable, the
+sensor blends back to its standard calculation. The configured cloud averaging
+window continues to govern the standard calculation. The fitted model uses the
+15-minute scan blend evaluated in the replay.
+
+The model was fitted against NOAA ground irradiance from 114 stations, with
+120 lm/W used to approximate lux. Below the horizon, ground readings were
+too coarse to validate the fit, so the sensor continues to use the civil
+twilight calculation there. [Research methods and validation](research/twilight/README.md)
+
+### Standard calculation
+
 
 - **Daylight.** The Ineichen–Perez clear-sky model uses pressure-adjusted Kasten–Young air mass to account for the longer path through the atmosphere near the horizon. The model assumes a Linke turbidity of 3 and converts global horizontal irradiance to lux with a representative luminous efficacy of 120 lm/W. [Clear-sky model reference](https://pvlib-python.readthedocs.io/en/stable/reference/generated/pvlib.clearsky.ineichen.html)
 - **Dawn and dusk.** The estimate blends into IALA reference illuminance near the horizon and interpolates the below-horizon values on a logarithmic scale. The daylight cloud correction fades between sunset and the end of civil twilight. Below −18° the solar contribution is treated as zero. [IALA G1038 ambient light guideline](https://academy.iala.int/content/uploads/2017/03/1038-Ed3-Methods-and-Ambient-Light-Levels-for-the-Activation-of-AtoN-lights_December-2016.pdf)

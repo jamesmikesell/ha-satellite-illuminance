@@ -1,9 +1,9 @@
 """Update local solar estimates separately from NOAA downloads."""
 
 import logging
-from asyncio import Task
+from asyncio import Task, gather
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from statistics import mean
 from xml.etree.ElementTree import ParseError
@@ -21,12 +21,15 @@ from homeassistant.util import dt as dt_util
 from .const import MAX_CLOUD_AGE_MINUTES, MIN_COD_SOLAR_ELEVATION
 from .goes import GoesClient, Observation, sectors
 from .model import clear_sky_lux, cloud_transmission, fade_cloud_transmission
+from .twilight import blend_weight, predict_lux
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_AGE = timedelta(minutes=MAX_CLOUD_AGE_MINUTES)
 _MASK_TRANSITION = timedelta(minutes=5)
 _COD_TRANSITION = timedelta(minutes=10)
 _MASK_EXPIRY_FADE = timedelta(minutes=10)
+_CLOUD_POLL_INTERVAL = timedelta(minutes=5)
+_TWILIGHT_TRANSITION = timedelta(minutes=15)
 # An overcast mask without COD gets a conservative, uncalibrated reduction.
 _MASK_ONLY_ATTENUATION = 0.30
 
@@ -67,13 +70,20 @@ class Estimate:
     cloud_data_held_for_dusk: bool = False
     mask: Observation | None = None
     mask_weight: float = 0.0
+    fitted_model_weight: float = 0.0
 
 
 class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
     """Calculate illuminance every minute and check NOAA independently."""
 
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, radius: float, smoothing: float
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        radius: float,
+        smoothing: float,
+        *,
+        twilight_model: dict | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -92,6 +102,10 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         self._mask_transition: MaskTransition | None = None
         self._cod_handoff: datetime | None = None
         self._holding_clouds_at_dusk = False
+        self._twilight_model = twilight_model
+        self._twilight_previous: list[tuple[float, dict[str, float]]] = []
+        self._twilight_current: dict[str, float] = {}
+        self._twilight_received: datetime | None = None
         self._location: tuple[float, float] | None = None
         self._entry = entry
         self._task: Task[None] | None = None
@@ -102,7 +116,7 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         unsubscribe = async_track_time_interval(
             self.hass,
             self._schedule_cloud_update,
-            timedelta(minutes=5),
+            _CLOUD_POLL_INTERVAL,
             cancel_on_shutdown=True,
         )
         self._schedule_cloud_update(dt_util.utcnow())
@@ -132,12 +146,67 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
             self._cod_handoff = None
             self._holding_clouds_at_dusk = False
             self.client.checked.clear()
+            self.client.twilight_samples.clear()
+            self._twilight_previous = []
+            self._twilight_current = {}
+            self._twilight_received = None
 
     async def _update_cloud(self, now: datetime) -> None:
         latitude, longitude, _, angle = self._position(now)
         self._sync_location(latitude, longitude)
         if angle <= -6:
             return
+        if self._twilight_model is not None and -1 <= angle <= 16:
+            await gather(
+                self._update_legacy_cloud(now, latitude, longitude, angle),
+                self._update_twilight_cloud(now, latitude, longitude),
+            )
+        else:
+            await self._update_legacy_cloud(now, latitude, longitude, angle)
+
+    async def _update_twilight_cloud(
+        self, now: datetime, latitude: float, longitude: float
+    ) -> None:
+        features = await self.client.twilight_features(
+            now, latitude, longitude, self.radius
+        )
+        if (latitude, longitude) != (
+            self.hass.config.latitude,
+            self.hass.config.longitude,
+        ):
+            self.client.twilight_samples.clear()
+            return
+        received = dt_util.utcnow()
+        self._twilight_previous = self._twilight_mix(received)
+        # The fit was evaluated with a usable mask. Treat a missing mask as
+        # missing fitted input and crossfade back to the existing estimate.
+        self._twilight_current = features if "cloud_fraction" in features else {}
+        self._twilight_received = received
+        await self.async_request_refresh()
+
+    def _twilight_mix(self, now: datetime) -> list[tuple[float, dict[str, float]]]:
+        if self._twilight_received is None:
+            return []
+        elapsed = now - self._twilight_received
+        duration = (
+            _TWILIGHT_TRANSITION if self._twilight_current else _CLOUD_POLL_INTERVAL
+        )
+        blend = progress(elapsed, duration)
+        freshness = progress(2 * _CLOUD_POLL_INTERVAL - elapsed, _CLOUD_POLL_INTERVAL)
+        # Preserve the current mixture if a new result arrives before the
+        # previous transition finishes. Discard sub-per-mille contributions.
+        mix = [
+            (adjusted, features)
+            for weight, features in self._twilight_previous
+            if (adjusted := weight * (1 - blend) * freshness) >= 0.001
+        ]
+        if self._twilight_current and blend * freshness:
+            mix.append((blend * freshness, self._twilight_current))
+        return mix
+
+    async def _update_legacy_cloud(
+        self, now: datetime, latitude: float, longitude: float, angle: float
+    ) -> None:
         mask_only = angle < MIN_COD_SOLAR_ELEVATION
         history = self._mask_history if mask_only else self.history
         previous = history[-1] if history else None
@@ -191,6 +260,35 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         latitude, longitude, altitude, angle = self._position(now)
         self._sync_location(latitude, longitude)
         clear = clear_sky_lux(angle, altitude, now)
+        baseline = self._legacy_estimate(now, latitude, longitude, angle, clear)
+        weight = blend_weight(angle)
+        model = self._twilight_model
+        if not weight or model is None:
+            return baseline
+        mix = self._twilight_mix(now)
+        fitted_weight = weight * sum(fraction for fraction, _ in mix)
+        if not fitted_weight:
+            return baseline
+        dusk = angle <= self._position(now - timedelta(minutes=1))[3]
+        ghi = clear / model["efficacy_lm_per_w"]
+        fitted_lux = sum(
+            fraction * predict_lux(model, ghi, angle, dusk, features)
+            for fraction, features in mix
+        )
+        return replace(
+            baseline,
+            lux=baseline.lux * (1 - fitted_weight) + weight * fitted_lux,
+            fitted_model_weight=fitted_weight,
+        )
+
+    def _legacy_estimate(
+        self,
+        now: datetime,
+        latitude: float,
+        longitude: float,
+        angle: float,
+        clear: float,
+    ) -> Estimate:
         latest = self.history[-1] if self.history else None
         fresh = latest is not None and now - latest.observed <= _MAX_AGE
         # Carry a fresh correction into dusk so expiring a scan doesn't cause a

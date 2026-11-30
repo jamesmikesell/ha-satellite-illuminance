@@ -6,6 +6,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import CONF_RADIUS, CONF_SMOOTHING, DEFAULT_RADIUS, DEFAULT_SMOOTHING
 from .coordinator import IlluminanceCoordinator
+from .twilight import load_model
 
 type SatelliteIlluminanceEntry = ConfigEntry[IlluminanceCoordinator]
 
@@ -22,6 +23,7 @@ async def async_setup_entry(
         entry,
         settings.get(CONF_RADIUS, DEFAULT_RADIUS),
         settings.get(CONF_SMOOTHING, DEFAULT_SMOOTHING),
+        twilight_model=await hass.async_add_executor_job(load_model),
     )
     entry.runtime_data = coordinator
     await coordinator.async_config_entry_first_refresh()
