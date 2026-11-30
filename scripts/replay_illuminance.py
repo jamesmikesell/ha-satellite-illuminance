@@ -113,7 +113,9 @@ async def replay(
                     rows.append(
                         {
                             "time": now.astimezone(args.zone),
-                            "estimated_lux": round(value.lux),
+                            "estimated_lux": (
+                                round(value.lux) if value.lux is not None else None
+                            ),
                             "clear_sky_lux": round(value.clear_lux, 3),
                             "solar_elevation_deg": round(value.elevation, 3),
                             "status": value.status,

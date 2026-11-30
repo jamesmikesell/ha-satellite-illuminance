@@ -6,11 +6,13 @@
         "description": "Estimate outdoor illuminance at your Home Assistant location using the sun and public NOAA satellite data.",
         "data": {
           "radius_km": "Cloud sampling radius",
-          "smoothing_minutes": "Cloud averaging window"
+          "smoothing_minutes": "Cloud averaging window",
+          "startup_grace_minutes": "Startup satellite grace period"
         },
         "data_description": {
           "radius_km": "Average cloud pixels within 2 to 50 km of your home. Satellite pixels get larger toward the edge of the image.",
-          "smoothing_minutes": "Weight scans by how long they were the latest available within the window. Set to 0 to use the latest scan immediately."
+          "smoothing_minutes": "Weight scans by how long they were the latest available within the window. Set to 0 to use the latest scan immediately.",
+          "startup_grace_minutes": "Minutes to wait after loading for usable cloud data before publishing a clear-sky fallback. Set to 0 for immediate fallback."
         }
       }
     },
@@ -24,11 +26,13 @@
         "title": "Cloud sampling",
         "data": {
           "radius_km": "Cloud sampling radius",
-          "smoothing_minutes": "Cloud averaging window"
+          "smoothing_minutes": "Cloud averaging window",
+          "startup_grace_minutes": "Startup satellite grace period"
         },
         "data_description": {
           "radius_km": "Average cloud pixels within 2 to 50 km of your home.",
-          "smoothing_minutes": "Weight scans by how long they were the latest available within the window. Set to 0 to use the latest scan immediately."
+          "smoothing_minutes": "Weight scans by how long they were the latest available within the window. Set to 0 to use the latest scan immediately.",
+          "startup_grace_minutes": "Minutes to wait after loading for usable cloud data before publishing a clear-sky fallback. Set to 0 for immediate fallback."
         }
       }
     }

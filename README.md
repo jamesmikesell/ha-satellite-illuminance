@@ -27,6 +27,7 @@ After installation, go to **Settings → Devices & services → Add integration 
 | --- | --- | --- |
 | Cloud sampling radius | 10 km | 2–50 km. Smaller radii react more strongly to nearby cloud changes. Larger radii average over a wider area. |
 | Cloud averaging window | 15 min | 0–120 min. Each scan is weighted by the time it was the latest available scan within the trailing window. Weights are recalculated with illuminance about every minute. Set it to 0 to use the latest scan immediately. |
+| Startup satellite grace period | 30 min | 0–120 min. After the integration loads, the sensor reports an unknown value while it waits for usable cloud data. The wait ends when cloud data arrives or the timeout expires. Nighttime and locations outside satellite coverage publish immediately. Set it to 0 for immediate clear-sky fallback. |
 
 Change these values from the integration’s **Configure** menu. Home Assistant reloads the integration and the averaging window fills as new scans arrive. The Marketplace handles Python updates and prompts for a Home Assistant restart to apply them.
 
@@ -44,7 +45,7 @@ Change these values from the integration’s **Configure** menu. Home Assistant 
 | `fitted_model_weight` | Fraction of the lux estimate supplied by the fitted low-sun model, from 0 to 1. |
 | `clear_sky_lux` | Solar estimate before the cloud correction. |
 | `solar_elevation` | Geometric solar elevation in degrees. |
-| `cloud_data_status` | `satellite` when daytime COD is available, `infrared_cloud_mask` when the cloud mask alone drives the correction, `waiting_for_scan` before a usable scan arrives, `stale` when the last usable daytime scan has aged out, `outside_coverage` beyond usable satellite geometry, and `twilight` or `night` during the darker hours. |
+| `cloud_data_status` | `satellite` when daytime COD is available, `infrared_cloud_mask` when the cloud mask alone drives the correction, `startup_wait` while the startup grace period is withholding the estimate, `waiting_for_scan` when using the clear-sky fallback before a usable scan arrives, `stale` when the last usable daytime scan has aged out, `outside_coverage` beyond usable satellite geometry, and `twilight` or `night` during the darker hours. |
 | `cloud_optical_depth` | Smoothed mean dimensionless daytime optical depth, with clear pixels contributing zero. Available when daytime COD is in use. |
 | `cloud_fraction` | Smoothed cloudy fraction, including any blend between daytime COD and the infrared cloud mask. |
 | `cloud_data_held_for_dusk` | Whether the integration is carrying the last fresh cloud correction through dusk. |

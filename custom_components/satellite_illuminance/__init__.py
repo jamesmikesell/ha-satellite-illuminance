@@ -4,7 +4,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_RADIUS, CONF_SMOOTHING, DEFAULT_RADIUS, DEFAULT_SMOOTHING
+from .const import (
+    CONF_RADIUS,
+    CONF_SMOOTHING,
+    CONF_STARTUP_GRACE,
+    DEFAULT_RADIUS,
+    DEFAULT_SMOOTHING,
+    DEFAULT_STARTUP_GRACE,
+)
 from .coordinator import IlluminanceCoordinator
 from .twilight import load_model
 
@@ -23,6 +30,7 @@ async def async_setup_entry(
         entry,
         settings.get(CONF_RADIUS, DEFAULT_RADIUS),
         settings.get(CONF_SMOOTHING, DEFAULT_SMOOTHING),
+        startup_grace=settings.get(CONF_STARTUP_GRACE, DEFAULT_STARTUP_GRACE),
         twilight_model=await hass.async_add_executor_job(load_model),
     )
     entry.runtime_data = coordinator

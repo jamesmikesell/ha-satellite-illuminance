@@ -39,9 +39,10 @@ class OutdoorIlluminanceSensor(CoordinatorEntity[IlluminanceCoordinator], Sensor
         self._attr_unique_id = f"{entry.entry_id}_outdoor_illuminance"
 
     @property
-    def native_value(self) -> int:
+    def native_value(self) -> int | None:
         """Return the estimate rounded to the nearest whole lux."""
-        return round(self.coordinator.data.lux)
+        lux = self.coordinator.data.lux
+        return round(lux) if lux is not None else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

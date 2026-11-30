@@ -17,7 +17,7 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .const import MAX_CLOUD_AGE_MINUTES, MIN_COD_SOLAR_ELEVATION
+from .const import DEFAULT_STARTUP_GRACE, MAX_CLOUD_AGE_MINUTES, MIN_COD_SOLAR_ELEVATION
 from .goes import GoesClient, Observation, sectors
 from .model import clear_sky_lux, cloud_transmission, fade_cloud_transmission
 from .twilight import blend_weight, predict_lux
@@ -85,7 +85,7 @@ class CloudHistory:
 class Estimate:
     """Current horizontal illuminance and its inputs."""
 
-    lux: float
+    lux: float | None
     clear_lux: float
     elevation: float
     depth: float | None
@@ -108,6 +108,7 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         radius: float,
         smoothing: float,
         *,
+        startup_grace: float = DEFAULT_STARTUP_GRACE,
         twilight_model: dict | None = None,
     ) -> None:
         super().__init__(
@@ -126,6 +127,8 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         self._mask_history = CloudHistory(window)
         self._cod_handoff: datetime | None = None
         self._holding_clouds_at_dusk = False
+        self._startup_grace = timedelta(minutes=startup_grace)
+        self._startup_deadline: datetime | None = None
         self._twilight_model = twilight_model
         self._twilight_previous: list[tuple[float, dict[str, float]]] = []
         self._twilight_current: dict[str, float] = {}
@@ -275,10 +278,17 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
 
     async def _async_update_data(self) -> Estimate:
         now = dt_util.utcnow()
+        if self._startup_deadline is None:
+            self._startup_deadline = now + self._startup_grace
         latitude, longitude, altitude, angle = self._position(now)
         self._sync_location(latitude, longitude)
         clear = clear_sky_lux(angle, altitude, now)
         baseline = self._legacy_estimate(now, latitude, longitude, angle, clear)
+        if now < self._startup_deadline:
+            if baseline.scan is not None:
+                self._startup_deadline = now
+            elif baseline.status in {"waiting_for_scan", "stale"}:
+                return replace(baseline, lux=None, status="startup_wait")
         weight = blend_weight(angle)
         model = self._twilight_model
         if not weight or model is None:
@@ -287,6 +297,7 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         fitted_weight = weight * sum(fraction for fraction, _ in mix)
         if not fitted_weight:
             return baseline
+        assert baseline.lux is not None
         dusk = angle <= self._position(now - timedelta(minutes=1))[3]
         ghi = clear / model["efficacy_lm_per_w"]
         fitted_lux = sum(

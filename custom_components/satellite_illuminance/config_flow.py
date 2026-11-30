@@ -10,8 +10,10 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_RADIUS,
     CONF_SMOOTHING,
+    CONF_STARTUP_GRACE,
     DEFAULT_RADIUS,
     DEFAULT_SMOOTHING,
+    DEFAULT_STARTUP_GRACE,
     DOMAIN,
 )
 
@@ -33,6 +35,18 @@ def settings_schema(settings: dict[str, Any]) -> vol.Schema:
             ),
             vol.Required(
                 CONF_SMOOTHING, default=settings.get(CONF_SMOOTHING, DEFAULT_SMOOTHING)
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0,
+                    max=120,
+                    step=1,
+                    unit_of_measurement="min",
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
+            vol.Required(
+                CONF_STARTUP_GRACE,
+                default=settings.get(CONF_STARTUP_GRACE, DEFAULT_STARTUP_GRACE),
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
                     min=0,
