@@ -9,11 +9,13 @@ The integration calculates the Sun’s position from your Home Assistant locatio
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
-Requires Home Assistant 2026.11 or later.
+Requires Home Assistant 2025.11.0 or later.
 
-[![Open Satellite Illuminance in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=jamesmikesell&repository=ha-satellite-illuminance&category=integration)
+[![Open Satellite Illuminance in Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=jamesmikesell&repository=ha-satellite-illuminance&category=integration)
 
-You can also go to **Settings → Marketplace → Add from link** and enter the URL of this GitHub repository. Select **Install**.
+On Home Assistant 2026.11 and later, the link opens Marketplace. You can also go to **Settings → Marketplace → Add from link**, enter this repository’s URL, and select **Install**.
+
+On Home Assistant 2025.11 through 2026.10, the link opens HACS if you have it installed. You can also add this repository’s URL in **HACS → Custom repositories** as an **Integration**, then download Satellite Illuminance. Restart Home Assistant after installation.
 
 For manual installation, copy the `custom_components/satellite_illuminance` directory from a release into your Home Assistant configuration’s `custom_components` directory and restart Home Assistant.
 
