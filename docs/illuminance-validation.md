@@ -1,0 +1,36 @@
+# Satellite illuminance research and replay
+
+## How the model compares with published work
+
+| Component | What the evidence supports | What Satellite Illuminance approximates |
+| --- | --- | --- |
+| Daytime satellite estimate | The National Solar Radiation Database combines GOES cloud classification and optical properties with a clear-sky model and calculated cloud transmission. Published work gives the conservative two-stream approximation for cloud transmittance and discusses its limits for broken cloud. | The integration uses Ineichen–Perez, a fixed Linke turbidity of 3, fixed luminous efficacy of 120 lm/W, and a two-stream approximation with an assumed scattering asymmetry and a capped slant-path term. The radiation-model architecture has precedent. These parameter choices and the resulting lux have no local validation. |
+| Infrared mask | The GOES Clear Sky Mask can classify pixels as clear or cloudy after dark. NOAA calls out low clouds as particularly hard to detect at night. Cloud fraction and optical depth describe different properties. | The mask changes the cloudy fraction at dusk while daytime COD supplies the assumed cloud thickness. Without a usable COD correction, full cloud cover applies up to 30% attenuation. This attenuation is a project assumption with no calibration. |
+| Twilight | Measurements support solar elevation as a predictor of downwelling light. Measured twilight under overcast has also shown strong variability and, in some circumstances, higher horizontal illuminance than clear twilight at the same solar elevation. | The integration interpolates IALA reference lux, then fades cloud attenuation out through civil twilight. Its current model only attenuates light. It cannot reproduce every observed cloudy twilight or the effects of cloud height, horizon obstruction and light pollution. |
+
+Sources: [National Solar Radiation Database 2022–2024 report](https://docs.nlr.gov/docs/fy25osti/90611.pdf), [FARMS derivation and evaluation](https://research-hub.nlr.gov/en/publications/a-fast-all-sky-radiation-model-for-solar-applications-farms-algor-3/), [two-stream approximation and limitations](https://amt.copernicus.org/articles/16/4975/2023/#section2), [Perez et al. luminous efficacy model](https://www.cuepe.ch/html/biblio/pdf/perez-ineichen%201990%20-%20modelling%20daylight%20%28se%29.pdf), [NOAA Clear Sky Mask](https://vlab.noaa.gov/web/towr-s/goes-csm), [IALA G1038 reference values](https://academy.iala.int/content/uploads/2017/03/1038-Ed3-Methods-and-Ambient-Light-Levels-for-the-Activation-of-AtoN-lights_December-2016.pdf), [Spitschan et al. twilight measurements](https://www.nature.com/articles/srep26756), and [Lee and Hernández-Andrés overcast measurements](https://opg.optica.org/ao/abstract.cfm?URI=AO-44-27-5704).
+
+## November 30, 2026 morning replay
+
+At the requested western Pennsylvania location, the Sun was 9.52° up at 8:30 a.m. EST. The GOES-19 CONUS scan that ended at 8:23:55 and was created at 8:25:51 was the first usable daytime scan seen on the replay’s five-minute polling schedule. The integration reported daytime COD at 8:30 while applying zero weight to it at that instant. The estimate then fell from **8,333 lx at 8:30 to 5,073 lx at 8:35 and 406 lx at 8:40**. Over the same ten minutes the clear-sky baseline rose from 11,904 to 14,958 lx.
+
+The infrared mask reported full cloud cover before the handoff. It applied a 0.70 transmission factor. The first daytime scan had mean COD 114.93 and implied a transmission of roughly 0.020 if fully applied. All 49 sampled COD pixels carried degraded-quality, twilight and nonconvergence flags. Thirty-four also carried the thick-cloud flag. The second and third scans also had all 49 COD pixels flagged degraded, twilight and nonconvergent. At 8:40, the smoothed optical depth was still about 84. For GOES-19, NOAA specifically describes reduced information at optical depths above 80 because of saturation. The 8° cutoff marks the boundary between the daytime and nighttime retrievals. The better-quality daytime regime begins above roughly 25° solar elevation. [NOAA GOES-19 validation note](https://www.ospo.noaa.gov/operations/goes/product-quality-overview/ps-pvr/goes-19/ABI/Cloud%20Optical%20Depth/Provisional/GOES-19_ABI_L2_Cloud_Optical_Properties_Provisional_ReadMe.pdf) · [NOAA COD geometry and quality](https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ncdc%3AC01508)
+
+The Beaver County Airport reports at 8:15 and 8:35 both indicated low overcast with rain or drizzle. That corroborates cloudy conditions. Those reports contain no illuminance measurements, so neither the brightness magnitude nor the local change is confirmed by independent observations. [NOAA Aviation Weather Center METAR data](https://aviationweather.gov/api/data/metar?ids=KBVI&format=raw&hours=5)
+
+### Does the blend last long enough?
+
+The replay held the satellite scans and mask age fade constant and changed only the morning handoff duration. Each candidate starts at 8:30 on the same data. The maximum one-minute drop was calculated over 8:30–9:05 EST.
+
+| Handoff duration | Estimate at 8:40 | Largest one-minute drop |
+| --- | ---: | ---: |
+| 5 min | 406 lx | 1,740 lx |
+| 10 min, current | 406 lx | 1,149 lx |
+| 20 min | 6,803 lx | 820 lx |
+| 30 min | 8,936 lx | 755 lx |
+
+Ten minutes makes the handoff continuous at its start. It still allowed a 95% decline while the solar baseline was rising. The longer trials reduce the rate of decline and postpone the influence of the questionable scans. They do not validate either input as a ground-level lux estimate.
+
+At dusk, the integration holds the last fresh daytime COD, transitions toward the infrared cloud fraction over five minutes, and then removes the attenuation gradually over civil twilight. The latter interval is based on solar elevation from 0° to −6°. In the November 29 replay at the same location, the dusk mask reached full weight at 4:05 p.m. EST. Civil twilight ran from about 4:49 to 5:25 p.m. The modeled estimates around the original expiry were 139, 134, and 128 lx at 4:28, 4:29, and 4:30. The cloud mask stayed overcast through the initial blend, so this replay verifies continuity under steady cover. It cannot establish the best interval for dusk with moving or broken cloud. The 5-, 20-, and 30-minute sensitivity runs above change only the dawn handoff.
+
+The research reviewed here supports treating solar geometry and retrieval quality as relevant to the transition. No study in this review validates this integration’s 5-minute mask ramp, 10-minute dawn ramp, or 30% mask-only attenuation. Work on day/night retrieval artifacts evaluates consistency against independent satellite retrievals and addresses differences between the retrievals themselves. A quality-dependent blend that discounts low-sun nonconvergent or saturated COD is a stronger candidate for testing than changing the timer alone. Quantitative validation would require co-located, time-aligned horizontal lux measurements across multiple clear, broken-cloud and overcast dawns and dusks. [White et al. on GOES transition artifacts](https://agupubs.onlinelibrary.wiley.com/doi/full/10.1029/2024JD042829)

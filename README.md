@@ -65,3 +65,22 @@ Accuracy depends on satellite geometry, scan age, retrieval quality and local sk
 <!-- ha-marketplace:exclude-start -->
 See the [Marketplace publishing guide](MARKETPLACE.md) for release and catalog submission steps.
 <!-- ha-marketplace:exclude-end -->
+
+<!-- ha-marketplace:exclude-start -->
+## Replay a historical estimate
+
+The replay tool produces a PNG and a minute-by-minute CSV from archived NOAA scans using the integration’s coordinator and model. It uses NOAA file creation times as the earliest possible availability and applies the integration’s five-minute polling and configured smoothing. Exact Home Assistant values can differ with poll timing, network delivery, elevation, and settings.
+
+Run from the repository root in a Python 3.14 virtual environment with `homeassistant==2026.11.0`, `h5py==3.16.0`, and `matplotlib` installed. Substitute your Home Assistant location and elevation.
+
+```bash
+python -m scripts.replay_illuminance \
+  --latitude 40.7 --longitude -80.1 --elevation 340 \
+  --zone America/New_York --date 2026-11-30 \
+  --start 06:30 --end 09:59 --mark 08:30 \
+  --compare-minutes 5 20 30 \
+  --output replay-output/morning
+```
+
+Omit `--end` to replay through the current minute for today or through noon for a past date. Use `--poll-offset` to shift the simulated five-minute schedule. The comparison durations vary the dawn handoff only. See the [research and validation notes](docs/illuminance-validation.md) for the November 30 investigation.
+<!-- ha-marketplace:exclude-end -->

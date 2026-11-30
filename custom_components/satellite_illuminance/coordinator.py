@@ -26,6 +26,7 @@ _LOGGER = logging.getLogger(__name__)
 _MAX_AGE = timedelta(minutes=MAX_CLOUD_AGE_MINUTES)
 _MASK_TRANSITION = timedelta(minutes=5)
 _COD_TRANSITION = timedelta(minutes=10)
+_MASK_EXPIRY_FADE = timedelta(minutes=10)
 # An overcast mask without COD gets a conservative, uncalibrated reduction.
 _MASK_ONLY_ATTENUATION = 0.30
 
@@ -181,7 +182,7 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         if not self._mask_history or self._mask_transition is None:
             return 0.0, 0.0, None
         latest = self._mask_history[-1]
-        freshness = progress(_MAX_AGE - (now - latest.observed), _COD_TRANSITION)
+        freshness = progress(_MAX_AGE - (now - latest.observed), _MASK_EXPIRY_FADE)
         cover, weight = self._mask_transition.at(now)
         return cover * freshness, weight * freshness, latest
 
