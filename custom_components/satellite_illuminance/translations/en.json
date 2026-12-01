@@ -41,6 +41,12 @@
     "sensor": {
       "outdoor_illuminance": {
         "name": "Outdoor illuminance"
+      },
+      "daytime_cloud_cover": {
+        "name": "Daytime cloud cover"
+      },
+      "infrared_cloud_cover": {
+        "name": "Infrared cloud cover"
       }
     }
   }

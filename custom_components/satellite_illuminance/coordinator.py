@@ -3,8 +3,9 @@
 import logging
 from asyncio import Task, gather
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
+from math import isfinite
 from xml.etree.ElementTree import ParseError
 
 from aiohttp import ClientError
@@ -12,13 +13,20 @@ from astral import Observer
 from astral.sun import elevation
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .const import DEFAULT_STARTUP_GRACE, MAX_CLOUD_AGE_MINUTES, MIN_COD_SOLAR_ELEVATION
-from .goes import GoesClient, Observation, sectors
+from .const import (
+    DEFAULT_STARTUP_GRACE,
+    DOMAIN,
+    MAX_CLOUD_AGE_MINUTES,
+    MIN_COD_SOLAR_ELEVATION,
+)
+from .goes import GoesClient, Observation, Sector, sectors
 from .model import clear_sky_lux, cloud_transmission, fade_cloud_transmission
 from .twilight import blend_weight, predict_lux
 
@@ -30,6 +38,13 @@ _CLOUD_POLL_INTERVAL = timedelta(minutes=5)
 _TWILIGHT_TRANSITION = timedelta(minutes=15)
 # An overcast mask without COD gets a conservative, uncalibrated reduction.
 _MASK_ONLY_ATTENUATION = 0.30
+
+
+def cloud_history_store(hass: HomeAssistant, entry: ConfigEntry) -> Store[dict]:
+    """Return the storage for this entry's cloud history."""
+    return Store(
+        hass, 1, f"{DOMAIN}.{entry.entry_id}.cloud_history", atomic_writes=True
+    )
 
 
 def progress(elapsed: timedelta, duration: timedelta) -> float:
@@ -57,6 +72,48 @@ class CloudHistory:
         # Keep the sample spanning the start of the window.
         while len(self._samples) > 1 and self._samples[1][0] <= cutoff:
             del self._samples[0]
+
+    def snapshot(self) -> list[dict]:
+        """Serialize the samples and their original receipt times."""
+        return [
+            {
+                **asdict(scan),
+                "observed": scan.observed.isoformat(),
+                "received": received.isoformat(),
+            }
+            for received, scan in self._samples
+        ]
+
+    def restore(self, samples: list[dict], now: datetime, *, mask_only: bool) -> None:
+        """Restore a valid history whose latest observation is still fresh."""
+        restored = CloudHistory(self._window)
+        try:
+            for sample in samples:
+                received = datetime.fromisoformat(sample["received"])
+                observed = datetime.fromisoformat(sample["observed"])
+                depth = sample["depth"]
+                cover = sample["cloud_fraction"]
+                valid = sample["valid_fraction"]
+                if (
+                    not observed <= received <= now
+                    or (restored._samples and received < restored._samples[-1][0])
+                    or not 0 <= cover <= 1
+                    or not 0 <= valid <= 1
+                    or (depth is None) != mask_only
+                    or (depth is not None and (not isfinite(depth) or depth < 0))
+                ):
+                    raise ValueError("Invalid cloud sample")
+                restored.append(
+                    received,
+                    Observation(
+                        observed, depth, cover, valid, Sector(**sample["source"])
+                    ),
+                )
+        except (KeyError, TypeError, ValueError):
+            _LOGGER.debug("Ignoring invalid saved cloud history")
+            return
+        if restored.latest is not None and now - restored.latest.observed <= _MAX_AGE:
+            self._samples = restored._samples
 
     def average(self, now: datetime) -> tuple[float | None, float]:
         cutoff = now - self._window
@@ -96,6 +153,8 @@ class Estimate:
     mask: Observation | None = None
     mask_weight: float = 0.0
     fitted_model_weight: float = 0.0
+    daytime_cloud_fraction: float | None = None
+    infrared_cloud_fraction: float | None = None
 
 
 class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
@@ -136,6 +195,35 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         self._location: tuple[float, float] | None = None
         self._entry = entry
         self._task: Task[None] | None = None
+        self._store: Store[dict] | None = None
+
+    async def async_restore_cloud_history(self) -> None:
+        """Restore local scan inputs before the first estimate."""
+        self._store = cloud_history_store(self.hass, self._entry)
+        try:
+            saved = await self._store.async_load()
+        except (HomeAssistantError, OSError) as err:
+            _LOGGER.warning("Unable to load saved cloud history: %s", err)
+            return
+        latitude, longitude = self.hass.config.latitude, self.hass.config.longitude
+        if not isinstance(saved, dict) or saved.get("sampling") != [
+            latitude,
+            longitude,
+            self.radius,
+        ]:
+            return
+        self._sync_location(latitude, longitude)
+        now = dt_util.utcnow()
+        self.history.restore(saved.get("daytime", []), now, mask_only=False)
+        self._mask_history.restore(saved.get("infrared", []), now, mask_only=True)
+        handoff = saved.get("cod_handoff")
+        if self.history.latest is not None and isinstance(handoff, str):
+            try:
+                started = datetime.fromisoformat(handoff)
+                if timedelta(0) <= now - started < _COD_TRANSITION:
+                    self._cod_handoff = started
+            except (TypeError, ValueError):
+                _LOGGER.debug("Ignoring invalid saved cloud handoff time")
 
     @callback
     def start_cloud_updates(self) -> Callable[[], None]:
@@ -266,6 +354,17 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
                 _, weight, _ = self._mask_at(received)
                 self._cod_handoff = received if weight else None
         history.append(received, scan)
+        if self._store is not None:
+            await self._store.async_save(
+                {
+                    "sampling": [latitude, longitude, self.radius],
+                    "daytime": self.history.snapshot(),
+                    "infrared": self._mask_history.snapshot(),
+                    "cod_handoff": (
+                        self._cod_handoff.isoformat() if self._cod_handoff else None
+                    ),
+                }
+            )
         await self.async_request_refresh()
 
     def _mask_at(self, now: datetime) -> tuple[float, float, Observation | None]:
@@ -284,6 +383,18 @@ class IlluminanceCoordinator(DataUpdateCoordinator[Estimate]):
         self._sync_location(latitude, longitude)
         clear = clear_sky_lux(angle, altitude, now)
         baseline = self._legacy_estimate(now, latitude, longitude, angle, clear)
+        if angle > -6 and baseline.status != "outside_coverage":
+            daytime = self.history.latest
+            infrared = self._mask_history.latest
+            baseline = replace(
+                baseline,
+                daytime_cloud_fraction=self.history.average(now)[1]
+                if daytime is not None and now - daytime.observed <= _MAX_AGE
+                else None,
+                infrared_cloud_fraction=self._mask_history.average(now)[1]
+                if infrared is not None and now - infrared.observed < _MAX_AGE
+                else None,
+            )
         if now < self._startup_deadline:
             if baseline.scan is not None:
                 self._startup_deadline = now

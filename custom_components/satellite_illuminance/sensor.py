@@ -1,13 +1,15 @@
-"""Expose the outdoor illuminance estimate as a Home Assistant sensor."""
+"""Expose outdoor illuminance and cloud diagnostics."""
 
+from dataclasses import dataclass
 from typing import Any
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
+    SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import LIGHT_LUX
+from homeassistant.const import LIGHT_LUX, PERCENTAGE, EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -16,13 +18,57 @@ from . import SatelliteIlluminanceEntry
 from .coordinator import IlluminanceCoordinator
 
 
+@dataclass(frozen=True, kw_only=True)
+class CloudCoverDescription(SensorEntityDescription):
+    """Identify a cloud fraction in the coordinator estimate."""
+
+    native_unit_of_measurement: str = PERCENTAGE
+    state_class: SensorStateClass = SensorStateClass.MEASUREMENT
+    entity_category: EntityCategory = EntityCategory.DIAGNOSTIC
+    entity_registry_enabled_default: bool = False
+
+
+_CLOUD_COVER = (
+    CloudCoverDescription(
+        key="daytime_cloud_fraction", translation_key="daytime_cloud_cover"
+    ),
+    CloudCoverDescription(
+        key="infrared_cloud_fraction", translation_key="infrared_cloud_cover"
+    ),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: SatelliteIlluminanceEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Register the entity."""
-    async_add_entities([OutdoorIlluminanceSensor(entry)])
+    """Register the illuminance and cloud diagnostic entities."""
+    async_add_entities(
+        [
+            OutdoorIlluminanceSensor(entry),
+            *(CloudCoverSensor(entry, description) for description in _CLOUD_COVER),
+        ]
+    )
+
+
+class CloudCoverSensor(CoordinatorEntity[IlluminanceCoordinator], SensorEntity):
+    """Smoothed cloud cover from one NOAA observation stream."""
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self, entry: SatelliteIlluminanceEntry, description: CloudCoverDescription
+    ) -> None:
+        super().__init__(entry.runtime_data)
+        self.entity_description = description
+        self._attr_unique_id = f"{entry.entry_id}_{description.translation_key}"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the smoothed cloud fraction as a percentage."""
+        fraction = getattr(self.coordinator.data, self.entity_description.key)
+        return round(fraction * 100, 1) if fraction is not None else None
 
 
 class OutdoorIlluminanceSensor(CoordinatorEntity[IlluminanceCoordinator], SensorEntity):
