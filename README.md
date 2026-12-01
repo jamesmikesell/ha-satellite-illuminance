@@ -2,9 +2,20 @@
 
 ![Satellite Illuminance icon](custom_components/satellite_illuminance/brand/icon.png)
 
-Satellite Illuminance estimates how much outdoor light falls on a horizontal surface at your Home Assistant location. It provides an **Outdoor illuminance** sensor in lux for automations such as turning lights on when clouds darken the afternoon or adjusting blinds as daylight changes.
+Turn on the porch lights when it actually gets dark. On a clear evening, that might be around sunset. When storm clouds roll in, your lights can come on earlier. In the morning, turn them off once it’s bright enough outside.
 
-The integration calculates the Sun’s position from your Home Assistant location and adjusts the daylight estimate using cloud optical depth (COD) and the cloud mask from NOAA’s GOES-East and GOES-West satellites. The cloud mask identifies clear pixels separately from gaps in the COD data.
+Satellite Illuminance gives Home Assistant an **Outdoor illuminance** sensor. Illuminance means how much light reaches a surface. It’s measured in **lux**, and a higher number means brighter conditions. The integration estimates how much light reaches level ground at your home. It starts with the Sun’s position and uses frequently updated NOAA satellite imagery to adjust for clouds in your area.
+
+## Where does it work?
+
+The sensor can estimate clear-sky light levels anywhere. Cloud adjustments are available wherever NOAA’s GOES-East or GOES-West satellites provide usable cloud data. Their wider views reach beyond the contiguous U.S. to places like Hawaii, southern Canada, Mexico, the Caribbean, and much of Central and South America. Cloud data can be less reliable near the edge of the satellites’ view. Outside usable coverage, the sensor uses the clear-sky estimate. [NOAA GOES coverage maps](https://goes.noaa.gov/)
+
+## Give your lights a better bedtime
+
+Watch the sensor around dawn, dusk, or on a particularly gloomy afternoon. Note the lux reading when you’d normally reach for the light switch. Use that as a starting point for a Home Assistant **Numeric state** trigger on **Outdoor illuminance**.
+
+- **Turn lights on** when the reading drops below your chosen level and stays there for a few minutes.
+- **Turn lights off** when it rises above a slightly higher level and stays there for a few minutes. That gap helps keep the lights from flipping back and forth when the sky can’t make up its mind.
 
 <!-- ha-marketplace:exclude-start -->
 ## Installation
@@ -21,28 +32,42 @@ For manual installation, copy the `custom_components/satellite_illuminance` dire
 
 <!-- ha-marketplace:exclude-end -->
 
-## Setup and options
+## Set it up
 
-After installation, go to **Settings → Devices & services → Add integration → Satellite Illuminance**. The integration uses your Home Assistant latitude, longitude and elevation.
+After installation, go to **Settings → Devices & services → Add integration → Satellite Illuminance**. It uses the latitude, longitude, and elevation already set in Home Assistant.
 
-| Setting | Default | Range and behavior |
+Start with the defaults and use the integration’s **Configure** menu to make changes. Saving changes reloads the integration. The averaging window fills as scans come in.
+
+| Setting | Default and range | What it does and when to change it |
 | --- | --- | --- |
-| Cloud sampling radius | 10 km | 2–50 km. Smaller radii react more strongly to nearby cloud changes. Larger radii average over a wider area. |
-| Cloud averaging window | 15 min | 0–120 min. Each scan is weighted by the time it was the latest available scan within the trailing window. Weights are recalculated with illuminance about every minute. Set it to 0 to use the latest scan immediately. |
-| Startup satellite grace period | 30 min | 0–120 min. After the integration loads, the sensor reports an unknown value while it waits for usable cloud data. The wait ends when cloud data arrives or the timeout expires. Nighttime and locations outside satellite coverage publish immediately. Set it to 0 for immediate clear-sky fallback. |
+| **Cloud sampling radius** | 10 km (2–50 km) | How far around your home to look for clouds. Try a smaller radius if clouds farther away are affecting your reading too much. Try a larger one if you want a steadier reading across a wider area. |
+| **Cloud averaging window** | 15 minutes (0–120 minutes) | How much recent cloud history goes into the standard estimate. Shorten it to follow changes sooner, or lengthen it to smooth out passing clouds. Set it to **0** to use the latest scan as soon as it arrives. |
+| **Startup satellite grace period** | 30 minutes (0–120 minutes) | How long the sensor can show **Unknown** after startup while it waits for usable cloud data. Keep the wait if you’d prefer to give satellite data time to arrive before your automations see a reading. Shorten it if you want a number sooner. Set it to **0** to get a clear-sky estimate right away if a scan is missing. At night and outside satellite coverage, the sensor publishes right away. |
 
-Change these values from the integration’s **Configure** menu. Home Assistant reloads the integration and the averaging window fills as new scans arrive. The Marketplace handles Python updates and prompts for a Home Assistant restart to apply them.
+## What to expect from the satellite data
 
-## Coverage and update timing
+The lux estimate updates about **once a minute** as the Sun moves. The integration checks NOAA’s GOES-East and GOES-West feeds **every five minutes** while the Sun is up or less than 6° below the horizon. New images typically come every five minutes over the contiguous United States and every ten minutes in the wider view, plus time to process and deliver them. A fast-moving cloud can get to your house before its picture does.
 
-- The sensor recalculates solar illuminance about every minute. The integration checks NOAA every five minutes while the Sun is above −6°. The standard calculation uses daytime COD at 8° and above and the infrared-capable GOES cloud mask in between. The public feed typically has five-minute CONUS scans and ten-minute full-disk scans, plus processing and delivery delay.
-- The integration prefers CONUS when the location lies inside that sector and uses full-disk imagery where needed. The nominal COD pixel size at the satellite’s subpoint is 2 km for CONUS and 4 km for full disk. Footprints grow toward the edge of the satellite view. If a small sampling circle contains zero pixel centers, the integration uses the closest pixel.
-- GOES coverage is regional. The sensor still provides a solar estimate outside coverage or when a usable scan is unavailable. A cloud correction normally expires 30 minutes after the latest accepted scan. When the setting Sun drops below 8°, the integration holds any still-fresh correction and fades it from sunset through the end of civil twilight. [NOAA cloud optical depth retrieval limits](https://www.ncei.noaa.gov/access/metadata/landing-page/bin/iso?id=gov.noaa.ncdc%3AC01508)
-- Home Assistant restores recent cloud scans and their original receipt times on restart when the location and sampling radius match. Each history resumes smoothing if its latest scan is still fresh.
-- Enable **Daytime cloud cover** and **Infrared cloud cover** on the integration's entity list to graph the two smoothed percentages. The daytime stream uses the cloud mask paired with the daytime optical-depth retrieval. The infrared stream uses the mask-only scans collected in twilight. Both diagnostic sensors are disabled by default and report unknown when their stream has no fresh data or the Sun is at or below −6°.
-- Downloads use anonymous HTTPS from [NOAA's public GOES archive on AWS](https://registry.opendata.aws/noaa-goes/). Setup requires no account, email address or API key. Home Assistant reads the relevant portions of the scan files and samples your coordinates locally.
+If a usable scan is missing or too old, the sensor can fall back to its clear-sky estimate. The standard cloud adjustment usually expires after 30 minutes. At dusk, the integration can carry a recent correction forward and fade it out after sunset. Recent scans can also be reused after a restart when the location and sampling radius match and the scans are still fresh.
 
-## Sensor attributes
+Trees, hills, buildings, local haze, moonlight, and streetlights can all make the light at your doorstep differ from the estimate.
+
+Home Assistant downloads the relevant parts of the scans over HTTPS and checks your location against them locally. No account or API key is needed. [NOAA’s public GOES archive](https://registry.opendata.aws/noaa-goes/)
+
+## How clouds change the estimate
+
+During the day, the integration uses satellite data to estimate where clouds are and how much light they let through. Near dawn and dusk, when cloud thickness is harder to measure, infrared imagery helps the integration estimate how much of the area is cloudy.
+
+When the Sun is just above the horizon, the integration can also blend in an estimate tuned using ground measurements if it has a usable cloud scan for the contiguous United States. This part of the calculation blends in new scans over 15 minutes. The **Cloud averaging window** setting controls the standard calculation. [Research methods and validation](research/twilight/README.md)
+
+## Check what the sensor is seeing
+
+If a reading surprises you, compare it with `clear_sky_lux`, the estimate before adjusting for clouds. The `cloud_data_status` attribute tells you what the standard calculation is using. For example, `satellite` means it has daytime cloud data, `infrared_cloud_mask` means it is using an infrared cloud map, and `stale` means the last usable daytime scan aged out.
+
+Enable **Daytime cloud cover** and **Infrared cloud cover** from the integration’s entity list if you want to graph how cloudy the area looks in each kind of scan. Both are disabled by default and show **Unknown** when there’s no fresh data for that sensor or the Sun is at least 6° below the horizon.
+
+<details>
+<summary>Sensor attribute reference</summary>
 
 | Attribute | Meaning |
 | --- | --- |
@@ -57,35 +82,7 @@ Change these values from the integration’s **Configure** menu. Home Assistant 
 | `valid_pixel_fraction` | Fraction of eligible pixels with usable observations in the most recent accepted scan. |
 | `satellite`, `satellite_sector`, `satellite_scan_time` | Source and UTC observation time for the most recent accepted scan. |
 
-The cloud and scan attributes describe the standard calculation. The fitted-model weight shows when the fitted estimate contributes. For automations that depend on current cloud data, use `cloud_data_status` to distinguish a satellite-adjusted estimate from the solar baseline.
-
-## How the estimate works
-
-### Fitted low-sun model
-
-Between 0° and 15° solar elevation, Satellite Illuminance blends in a fitted
-irradiance model wherever it has a usable GOES CONUS cloud mask. The model
-also uses daytime and nighttime optical depth and cloud-top height when
-available. New satellite inputs blend in over 15 minutes, and the fitted
-weight tapers near 0° and 15°. If the low-sun products become unavailable, the
-sensor blends back to its standard calculation. The configured cloud averaging
-window continues to govern the standard calculation. The fitted model uses the
-15-minute scan blend evaluated in the replay.
-
-The model was fitted against NOAA ground irradiance from 114 stations, with
-120 lm/W used to approximate lux. Below the horizon, ground readings were
-too coarse to validate the fit, so the sensor continues to use the civil
-twilight calculation there. [Research methods and validation](research/twilight/README.md)
-
-### Standard calculation
-
-
-- **Daylight.** The Ineichen–Perez clear-sky model uses pressure-adjusted Kasten–Young air mass to account for the longer path through the atmosphere near the horizon. The model assumes a Linke turbidity of 3 and converts global horizontal irradiance to lux with a representative luminous efficacy of 120 lm/W. [Clear-sky model reference](https://pvlib-python.readthedocs.io/en/stable/reference/generated/pvlib.clearsky.ineichen.html)
-- **Dawn and dusk.** The estimate blends into IALA reference illuminance near the horizon and interpolates the below-horizon values on a logarithmic scale. The daylight cloud correction fades between sunset and the end of civil twilight. Below −18° the solar contribution is treated as zero. [IALA G1038 ambient light guideline](https://academy.iala.int/content/uploads/2017/03/1038-Ed3-Methods-and-Ambient-Light-Levels-for-the-Activation-of-AtoN-lights_December-2016.pdf)
-- **Clouds.** Matched NOAA ABI COD and cloud-mask scans supply the valid clear and cloudy samples. The integration requires usable values for at least half the selected pixels. It averages optical depth and cloud fraction over the area and configured time window, then applies a two-stream conservative scattering approximation to the cloudy fraction. It assumes an asymmetry factor of 0.85 and approximates the longer path through clouds at lower solar angles. [NOAA ABI product guide](https://www.ospo.noaa.gov/resources/documents/PUG/GS%20Series%20416-R-PUG-L2%20Plus-0349%20Vol%205%20v3.0%20final.pdf) · [Two-stream transmission equation](https://amt.copernicus.org/articles/16/4975/2023/#section2)
-- **Low sun.** At dusk the infrared cloud mask updates cloud coverage while the last fresh daytime COD supplies optical depth. At dawn, or if daytime COD is missing at dusk, the mask alone uses a provisional attenuation of up to 30% for complete cloud cover before the twilight fade. Cloud mask coverage uses the configured time-weighted averaging window, and the return to daytime COD blends over ten minutes. The mask can miss low clouds at night. [NOAA Clear Sky Mask](https://vlab.noaa.gov/web/towr-s/goes-csm)
-
-Accuracy depends on satellite geometry, scan age, retrieval quality and local sky conditions. Broken clouds can make real illuminance change faster than the scan cadence. Terrain, nearby obstructions, local haze, moonlight and artificial light are outside the model.
+</details>
 
 <!-- ha-marketplace:exclude-start -->
 See the [Marketplace publishing guide](MARKETPLACE.md) for release and catalog submission steps.
